@@ -3,14 +3,32 @@
 
     const PLUGIN_ID = 'kotodama';
     const NAMESPACE = (function () {
+        let selfNamespace = '';
         try {
             if (typeof __self !== 'undefined' && __self && __self.meta && __self.meta.namespace) {
-                return String(__self.meta.namespace);
+                selfNamespace = String(__self.meta.namespace);
             }
         } catch {
             // Fall back to the package name.
         }
-        return PLUGIN_ID;
+
+        const plugins = window.qwqnt
+            && window.qwqnt.framework
+            && window.qwqnt.framework.plugins;
+        if (plugins) {
+            if (selfNamespace && plugins[selfNamespace]) {
+                return selfNamespace;
+            }
+            for (const key of Object.keys(plugins)) {
+                const packageJson = plugins[key]
+                    && plugins[key].meta
+                    && plugins[key].meta.packageJson;
+                if (packageJson && packageJson.name === PLUGIN_ID) {
+                    return key;
+                }
+            }
+        }
+        return selfNamespace || PLUGIN_ID;
     })();
     const PACKAGE_JSON = {
         name: NAMESPACE,
