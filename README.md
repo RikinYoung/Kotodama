@@ -1,0 +1,106 @@
+# Kotodama
+
+Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入模式下，把拖入的音频文件直接作为 QQ 语音消息发送。
+
+本项目重构自 [xtaw/LiteLoaderQQNT-Audio-Sender](https://github.com/xtaw/LiteLoaderQQNT-Audio-Sender)。原插件依赖 [Euphony](https://github.com/xtaw/LiteLoaderQQNT-Euphony) 提供的消息与原生调用封装；Euphony 失效后，Kotodama 在 QwQNT 插件体系内重新实现了所需的原生调用、语音元素构造和设置界面。
+
+## 功能
+
+- 在语音输入模式下拖入音频文件，直接发送为语音消息
+- 支持 ffmpeg 能解码的常见音频格式（wav、mp3、flac、ogg、m4a、视频中的音轨等）
+- 已经是 Tencent SILK 的文件会跳过转码直接发送
+- 多个文件按顺序逐个发送
+- 通过 [qwqnt-hako](https://github.com/qwqnt-community/qwqnt-hako) 提供设置页与配置存储
+- 兼容 Electron 32+ 移除 `File.path` 的变化（使用 `webUtils.getPathForFile`）
+
+## 前置
+
+1. [QwQNT](https://github.com/qwqnt-community) 框架
+2. [qwqnt-hako](https://github.com/qwqnt-community/qwqnt-hako)（本插件在 `package.json` 的 `qwqnt.dependencies` 中声明）
+3. [FFmpeg](https://ffmpeg.org)（需要同时提供 `ffmpeg` 与 `ffprobe`）
+
+`qwqnt-hako` 自身依赖 `qwqnt-ipc-interceptor`，请一并安装并启用。
+
+## 安装
+
+1. 将本仓库放入 QwQNT 的插件目录，目录名为 `kotodama`。
+2. 在插件目录执行 `npm install`（仓库已附带 `node_modules/silk-wasm`，也可直接使用）。
+3. 确保 `ffmpeg` 与 `ffprobe` 位于 `PATH` 中，或在插件设置页填写它们的绝对路径。
+4. 重启 QQ，在 QwQNT 插件管理中确认 `Kotodama` 与 `qwqnt-hako` 均已启用。
+
+## 使用
+
+1. 打开任意好友或群聊。
+2. 点击输入栏的语音图标，进入语音输入界面。
+3. 将音频文件拖入聊天窗口。
+4. 插件会在后台完成 `ffprobe -> ffmpeg(PCM) -> silk-wasm(SILK)`，随后以语音消息发出。
+
+只有语音输入界面处于打开状态时才会拦截拖放；普通聊天界面的拖放行为保持不变。
+
+## 设置
+
+设置页由 `qwqnt-hako` 注册，包含：
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| FFmpeg 路径 | `ffmpeg` | 可执行文件路径；仅填名称时从 `PATH` 查找 |
+| FFprobe 路径 | `ffprobe` | 用于读取采样率 |
+| 临时文件目录 | 空 | 留空时使用 QwQNT 数据目录下的 `kotodama/temp` |
+| 发送失败时显示提示 | 开启 | 关闭后仅写入控制台 |
+| 发送后保留临时文件 | 关闭 | 仅用于排查问题 |
+
+配置由 `qwqnt-hako` 保存到其配置目录下的 `kotodama/config.json`。
+
+## 目录结构
+
+```
+kotodama/
+├─ main/
+│  ├─ index.js                 # IPC 注册、临时文件管理、FFmpeg 检测
+│  ├─ config.js                # 配置读取（经 qwqnt-hako）
+│  ├─ lib/audio.js             # ffprobe / ffmpeg / SILK 转码流水线
+│  └─ worker/convert_to_silk.js# silk-wasm 编码线程
+├─ preload/
+│  └─ index.js                 # 原生 IPC 桥、拖入文件路径解析
+├─ renderer/
+│  └─ index.js                 # 拖放处理、当前会话识别、设置页
+├─ static/icon.svg
+├─ test/audio.test.js
+└─ scripts/check.js
+```
+
+## 原理
+
+- **原生调用**：preload 通过 `IPC_UP_<webContentsId>` / `IPC_DOWN_<webContentsId>` 与 QQ 的 `ns-FsApi`、`ns-ntApi` 通信，完成 `getFileMd5`、`getFileSize`、`getRichMediaFilePathForGuild`、`copyFile`，再用 `nodeIKernelMsgService/sendMsg` 发送 `elementType: 4` 的 `pttElement`。
+- **SILK 转码**：主进程用 ffprobe 读取采样率，ffmpeg 输出单声道 `pcm_s16le`，由 `silk-wasm` 在 worker 线程中编码，避免阻塞 QQ 主进程。
+- **当前会话**：从 QQ 的 Vue store（`common_Aio.curAioData`）读取 `chatType`、`uin`、`uid`，好友使用 `uid`，群聊使用群号。
+- **临时文件**：仅允许删除本进程创建并登记过的文件。
+
+## 开发
+
+```sh
+npm install        # 安装 silk-wasm
+npm run check      # 语法检查
+npm test           # 转码链路测试（需要 ffmpeg）
+```
+
+测试会用 ffmpeg 生成 1.5 秒正弦波，验证 wav、mp3 与直接 SILK 三条路径。
+
+## 与旧版的差异
+
+- 不再依赖 Euphony，也不再复制 `LiteLoaderQQNT-Euphony` 目录
+- 改为 QwQNT 插件（`package.json` + `qwqnt.inject`），不再使用 LiteLoader `manifest.json`
+- 设置页、配置读写与窗口事件改由 `qwqnt-hako` 提供
+- 原生 IPC、语音元素构造、拖入文件路径解析均在本插件内实现
+- 增加 Electron 32+ 文件路径兼容、串行发送、临时文件白名单清理和错误提示
+
+## 许可
+
+[MIT](./LICENSE)
+
+## 致谢
+
+- [xtaw/LiteLoaderQQNT-Audio-Sender](https://github.com/xtaw/LiteLoaderQQNT-Audio-Sender)：原始插件
+- [xtaw/LiteLoaderQQNT-Euphony](https://github.com/xtaw/LiteLoaderQQNT-Euphony)：原生调用与语音元素实现的参考
+- [idanran/silk-wasm](https://github.com/idanran/silk-wasm)：SILK 编解码
+- [qwqnt-community/qwqnt-hako](https://github.com/qwqnt-community/qwqnt-hako)：QwQNT 基础能力
