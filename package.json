@@ -19,7 +19,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node test/audio.test.js",
+    "test": "node test/preload.test.js && node test/audio.test.js",
     "check": "node scripts/check.js"
   },
   "dependencies": {
