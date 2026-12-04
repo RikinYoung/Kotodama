@@ -45,6 +45,7 @@ Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入�
 | --- | --- | --- |
 | FFmpeg 路径 | `ffmpeg` | 可执行文件路径；仅填名称时从 `PATH` 查找 |
 | FFprobe 路径 | `ffprobe` | 用于读取采样率 |
+| 目标采样率 | `24000` | 转码与 SILK 编码使用的采样率；24 kHz 对 QQ 语音兼容性最好 |
 | 临时文件目录 | 空 | 留空时使用 QwQNT 数据目录下的 `kotodama/temp` |
 | 发送失败时显示提示 | 开启 | 关闭后仅写入控制台 |
 | 发送后保留临时文件 | 关闭 | 仅用于排查问题 |
@@ -72,7 +73,7 @@ kotodama/
 ## 原理
 
 - **原生调用**：preload 通过 `IPC_UP_<webContentsId>` / `IPC_DOWN_<webContentsId>` 与 QQ 的 `ns-FsApi`、`ns-ntApi` 通信，完成 `getFileMd5`、`getFileSize`、`getRichMediaFilePathForGuild`、`copyFile`，再用 `nodeIKernelMsgService/sendMsg` 发送 `elementType: 4` 的 `pttElement`。
-- **SILK 转码**：主进程用 ffprobe 读取采样率，ffmpeg 输出单声道 `pcm_s16le`，由 `silk-wasm` 在 worker 线程中编码，避免阻塞 QQ 主进程。
+- **SILK 转码**：主进程用 ffprobe 读取源采样率，按配置的目标采样率（默认 24 kHz）输出单声道 `pcm_s16le`，再由 `silk-wasm` 在 worker 线程中编码，避免阻塞 QQ 主进程。固定目标采样率也避免了旧版因特殊采样率导致语音无法播放的问题。
 - **当前会话**：从 QQ 的 Vue store（`common_Aio.curAioData`）读取 `chatType`、`uin`、`uid`，好友使用 `uid`，群聊使用群号。
 - **临时文件**：仅允许删除本进程创建并登记过的文件。
 

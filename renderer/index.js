@@ -40,10 +40,12 @@
     const DEFAULT_CONFIG = {
         ffmpegPath: 'ffmpeg',
         ffprobePath: 'ffprobe',
+        sampleRate: 24000,
         tempDir: '',
         notifyOnError: true,
         keepTempFiles: false
     };
+    const SAMPLE_RATES = [8000, 12000, 16000, 24000, 32000, 44100, 48000];
 
     let config = { ...DEFAULT_CONFIG };
     let dropBound = false;
@@ -161,6 +163,7 @@
      */
     function normalizeConfig(input) {
         const value = input && typeof input === 'object' ? input : {};
+        const sampleRate = Number(value.sampleRate);
         return {
             ffmpegPath: typeof value.ffmpegPath === 'string' && value.ffmpegPath.trim()
                 ? value.ffmpegPath.trim()
@@ -168,6 +171,7 @@
             ffprobePath: typeof value.ffprobePath === 'string' && value.ffprobePath.trim()
                 ? value.ffprobePath.trim()
                 : DEFAULT_CONFIG.ffprobePath,
+            sampleRate: SAMPLE_RATES.includes(sampleRate) ? sampleRate : DEFAULT_CONFIG.sampleRate,
             tempDir: typeof value.tempDir === 'string' ? value.tempDir.trim() : '',
             notifyOnError: value.notifyOnError !== false,
             keepTempFiles: value.keepTempFiles === true
@@ -595,6 +599,13 @@
             '        </div>',
             `        <input id="kd-temp" class="kd-input" type="text" spellcheck="false" placeholder="留空使用默认目录" value="${escapeAttribute(current.tempDir)}"/>`,
             '      </setting-item>',
+            '      <setting-item data-direction="row">',
+            '        <div class="kd-field">',
+            '          <setting-text>目标采样率</setting-text>',
+            '          <span class="kd-hint">24 kHz 对 QQ 语音兼容性最好；仅在排查问题时调整。</span>',
+            '        </div>',
+            `        <select id="kd-sample-rate" class="kd-input">${sampleRateOptions(current.sampleRate)}</select>`,
+            '      </setting-item>',
             '    </setting-list>',
             '  </setting-panel>',
             '</setting-section>',
@@ -639,6 +650,7 @@
         const ffmpegInput = $('kd-ffmpeg');
         const ffprobeInput = $('kd-ffprobe');
         const tempInput = $('kd-temp');
+        const sampleRateSelect = $('kd-sample-rate');
         const notifySwitch = $('kd-notify');
         const keepSwitch = $('kd-keep');
         const status = $('kd-status');
@@ -690,6 +702,10 @@
             persist({ tempDir: tempInput.value.trim() });
             tempInput.value = settingsConfig.tempDir;
             refreshTempInfo();
+        });
+        sampleRateSelect.addEventListener('change', () => {
+            persist({ sampleRate: Number(sampleRateSelect.value) });
+            sampleRateSelect.value = String(settingsConfig.sampleRate);
         });
 
         bindSwitch(notifySwitch, settingsConfig.notifyOnError, next => {
@@ -764,6 +780,19 @@
             element.toggleAttribute('is-active', next);
             onChange(next);
         });
+    }
+
+    /**
+     * Build the target sample-rate options.
+     *
+     * @param {Number} selected Current sample rate.
+     * @returns {String} Option elements.
+     */
+    function sampleRateOptions(selected) {
+        return SAMPLE_RATES.map(rate => {
+            const attribute = rate === selected ? ' selected' : '';
+            return `<option value="${rate}"${attribute}>${rate} Hz</option>`;
+        }).join('');
     }
 
     /**

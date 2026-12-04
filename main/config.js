@@ -12,6 +12,8 @@ const DEFAULT_CONFIG = Object.freeze({
     ffmpegPath: 'ffmpeg',
     /** ffprobe executable. A bare name is resolved through PATH. */
     ffprobePath: 'ffprobe',
+    /** Sample rate used for PCM conversion and SILK encoding. */
+    sampleRate: 24000,
     /** Directory for intermediate pcm/silk files. Empty means the QwQNT data directory. */
     tempDir: '',
     /** Show a toast when converting or sending fails. */
@@ -19,6 +21,9 @@ const DEFAULT_CONFIG = Object.freeze({
     /** Keep intermediate files after sending. Intended for debugging only. */
     keepTempFiles: false
 });
+
+/** Sample rates accepted by the SILK encoder. */
+const SILK_SAMPLE_RATES = Object.freeze([8000, 12000, 16000, 24000, 32000, 44100, 48000]);
 
 /**
  * Expand a leading `~` and normalise a user supplied path.
@@ -44,6 +49,7 @@ function expandPath(value) {
  */
 function normalizeConfig(input) {
     const value = input && typeof input === 'object' ? input : {};
+    const sampleRate = Number(value.sampleRate);
     return {
         ffmpegPath: typeof value.ffmpegPath === 'string' && value.ffmpegPath.trim()
             ? value.ffmpegPath.trim()
@@ -51,6 +57,7 @@ function normalizeConfig(input) {
         ffprobePath: typeof value.ffprobePath === 'string' && value.ffprobePath.trim()
             ? value.ffprobePath.trim()
             : DEFAULT_CONFIG.ffprobePath,
+        sampleRate: SILK_SAMPLE_RATES.includes(sampleRate) ? sampleRate : DEFAULT_CONFIG.sampleRate,
         tempDir: typeof value.tempDir === 'string' ? value.tempDir.trim() : '',
         notifyOnError: value.notifyOnError !== false,
         keepTempFiles: value.keepTempFiles === true
@@ -99,6 +106,7 @@ function resolveTempDir(config) {
 module.exports = {
     PLUGIN_ID,
     DEFAULT_CONFIG,
+    SILK_SAMPLE_RATES,
     normalizeConfig,
     readConfig,
     resolveTempDir

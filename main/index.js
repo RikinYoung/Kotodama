@@ -64,6 +64,7 @@ register('kotodama:prepare', async (_event, filePath) => {
         const result = await prepareAudio(filePath, {
             ffmpegPath: config.ffmpegPath,
             ffprobePath: config.ffprobePath,
+            sampleRate: config.sampleRate,
             tempDir: resolveTempDir(config),
             workerPath: WORKER_PATH
         });

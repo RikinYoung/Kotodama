@@ -233,6 +233,7 @@ function toDurationSeconds(milliseconds, fileSize) {
  * @param {Object} options Conversion options.
  * @param {String} options.ffmpegPath ffmpeg executable.
  * @param {String} options.ffprobePath ffprobe executable.
+ * @param {Number} options.sampleRate Target sample rate for PCM and SILK.
  * @param {String} options.tempDir Directory for intermediate files.
  * @param {String} options.workerPath Absolute path to the encoder worker.
  * @returns {Promise<{ path: String, duration: Number, temporary: Boolean }>} Prepared file.
@@ -255,7 +256,8 @@ async function prepareAudio(filePath, options) {
         };
     }
 
-    const { sampleRate } = await probeAudio(filePath, options.ffprobePath);
+    const { sampleRate: sourceSampleRate } = await probeAudio(filePath, options.ffprobePath);
+    const sampleRate = Number(options.sampleRate) || sourceSampleRate || 24000;
     await fsp.mkdir(options.tempDir, { recursive: true });
 
     const id = crypto.randomUUID();

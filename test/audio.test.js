@@ -49,6 +49,7 @@ async function main() {
     const options = {
         ffmpegPath: 'ffmpeg',
         ffprobePath: 'ffprobe',
+        sampleRate: 24000,
         tempDir: path.join(tempDir, 'work'),
         workerPath: WORKER
     };
