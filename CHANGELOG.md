@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1
+
+- 修复 `getFileMd5` 超时：旧版 preload 仍在用 `IPC_UP_/IPC_DOWN_`，当前 QQ/QwQNT 已改为 `RM_IPCFROM_RENDERER/MAIN`
+- 原生调用移至主进程，通过 `ntApi` 与 `qwqnt-ipc-interceptor` 完成
+- MD5、文件大小与文件复制改用 Node 本地实现，不再依赖 `ns-FsApi`
+- 分配缓存路径失败时回退到源 SILK 文件路径，尽量完成发送
+- 新增 `window.kotodama.debugNative()` 与主进程原生桥诊断日志
+- 新增 `test/native.test.js`
+
 ## 0.2.0
 
 - 修复已打开好友/群聊仍提示“请先打开一个好友或群聊”的问题：改为从 `.aio` 元素的 Vue 组件实例读取 `commonAioStore.curAioData`，并保留旧版 Vuex 路径兜底

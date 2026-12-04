@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/qwqnt-community/types/main/plugin.schema.json",
   "name": "qwqnt-kotodama",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A QwQNT plugin that sends audio files as QQ voice messages.",
   "type": "commonjs",
   "main": "main/index.js",
@@ -19,7 +19,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node test/preload.test.js && node test/renderer.test.js && node test/audio.test.js",
+    "test": "node test/preload.test.js && node test/native.test.js && node test/renderer.test.js && node test/audio.test.js",
     "check": "node scripts/check.js"
   },
   "dependencies": {
@@ -34,7 +34,8 @@
       "renderer": "./renderer/index.js"
     },
     "dependencies": {
-      "qwqnt-hako": "^1.0.3"
+      "qwqnt-hako": "^1.0.3",
+      "qwqnt-ipc-interceptor": "^1.2.0"
     }
   }
 }

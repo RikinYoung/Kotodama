@@ -3,7 +3,7 @@
 
     const FALLBACK_PACKAGE_JSON = {
         name: 'qwqnt-kotodama',
-        version: '0.2.0',
+        version: '0.2.1',
         qwqnt: {
             name: 'Kotodama',
             icon: './static/icon.svg'

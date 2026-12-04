@@ -8,6 +8,7 @@ const { ipcMain, shell } = require('electron');
 
 const { readConfig, resolveTempDir } = require('./config');
 const { prepareAudio } = require('./lib/audio');
+const { getBridgeState, sendVoiceMessage } = require('./lib/native');
 
 const fsp = fs.promises;
 const execFileAsync = promisify(execFile);
@@ -89,6 +90,28 @@ register('qwqnt-kotodama:cleanup', async (_event, filePath) => {
     await fsp.rm(filePath, { force: true }).catch(() => {});
     return { ok: true };
 });
+
+/**
+ * Send a prepared SILK file as a voice message through QQ's native bridge.
+ */
+register('qwqnt-kotodama:send-voice', async (event, peer, filePath, duration) => {
+    try {
+        return await sendVoiceMessage(event.sender.id, { peer, filePath, duration });
+    } catch (error) {
+        console.error('[Kotodama] 发送语音失败:', error);
+        console.warn('[Kotodama] 原生桥状态:', getBridgeState(event.sender.id));
+        return {
+            ok: false,
+            error: error && error.message ? error.message : String(error),
+            bridge: getBridgeState(event.sender.id)
+        };
+    }
+});
+
+/**
+ * Diagnostic endpoint used from the renderer console when native calls fail.
+ */
+register('qwqnt-kotodama:debug-native', event => getBridgeState(event.sender.id));
 
 register('qwqnt-kotodama:get-temp-dir', () => resolveTempDir(readConfig()));
 

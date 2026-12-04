@@ -4,7 +4,7 @@ Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入�
 
 - 插件包名 / 目录名：`qwqnt-kotodama`
 - 显示名称：`Kotodama`
-- 当前版本：`0.2.0`
+- 当前版本：`0.2.1`
 
 本项目重构自 [xtaw/LiteLoaderQQNT-Audio-Sender](https://github.com/xtaw/LiteLoaderQQNT-Audio-Sender)。原插件依赖 [Euphony](https://github.com/xtaw/LiteLoaderQQNT-Euphony) 提供的消息与原生调用封装；Euphony 失效后，Kotodama 在 QwQNT 插件体系内重新实现了所需的原生调用、语音元素构造和设置界面。
 
@@ -23,7 +23,7 @@ Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入�
 2. [qwqnt-hako](https://github.com/qwqnt-community/qwqnt-hako)（本插件在 `package.json` 的 `qwqnt.dependencies` 中声明）
 3. [FFmpeg](https://ffmpeg.org)（需要同时提供 `ffmpeg` 与 `ffprobe`）
 
-`qwqnt-hako` 自身依赖 `qwqnt-ipc-interceptor`，请一并安装并启用。
+`qwqnt-hako` 自身依赖 `qwqnt-ipc-interceptor`，本插件也显式声明了该依赖，请一并安装并启用。
 
 ## 安装
 
@@ -79,10 +79,36 @@ qwqnt-kotodama/
 
 ## 原理
 
-- **原生调用**：preload 通过 `IPC_UP_<webContentsId>` / `IPC_DOWN_<webContentsId>` 与 QQ 的 `ns-FsApi`、`ns-ntApi` 通信，完成 `getFileMd5`、`getFileSize`、`getRichMediaFilePathForGuild`、`copyFile`，再用 `nodeIKernelMsgService/sendMsg` 发送 `elementType: 4` 的 `pttElement`。
+- **原生调用**：主进程通过当前 QQ 的 `RM_IPCFROM_RENDERER<id>` / `RM_IPCFROM_MAIN<id>` 通道调用 `ntApi`，并用 `qwqnt-ipc-interceptor` 监听回复。MD5 与文件大小由 Node 本地计算，只有“分配语音缓存路径”和 `nodeIKernelMsgService/sendMsg` 走原生调用。
+- **发送流程**：`renderer` 解析当前会话 → `main` 准备 SILK → `main` 计算 MD5/大小 → 原生分配缓存路径并复制 → 构造 `pttElement` → `sendMsg`。
 - **SILK 转码**：主进程用 ffprobe 读取源采样率，按配置的目标采样率（默认 24 kHz）输出单声道 `pcm_s16le`，再由 `silk-wasm` 在 worker 线程中编码，避免阻塞 QQ 主进程。固定目标采样率也避免了旧版因特殊采样率导致语音无法播放的问题。
 - **当前会话**：从 `.aio` 元素的 Vue 组件实例读取 `commonAioStore.curAioData`（并保留旧版 Vuex `common_Aio.curAioData` 兜底），好友使用 `uid`，群聊使用群号。这是当前 QQ 的 AIO 组件结构，旧版直接读全局 Vuex 的方式在新版 QQ 上会拿不到数据。
 - **临时文件**：仅允许删除本进程创建并登记过的文件。
+
+## 查看运行状态
+
+如果发送失败，可在 QQ 开发者工具（DevTools）的 Console 中执行：
+
+```js
+await window.kotodama.debugNative()
+```
+
+返回示例：
+
+```json
+{
+  "webContentsId": 2,
+  "requestListeners": 1,
+  "oldIpcUpListeners": 0,
+  "ipcInterceptor": true
+}
+```
+
+- `requestListeners` 为 `0`：当前 QQ 没有注册 `RM_IPCFROM_RENDERER<id>` 原生监听器，原生调用不可用
+- `ipcInterceptor` 为 `false`：`qwqnt-ipc-interceptor` 未启用，主进程无法接收原生回复
+- `oldIpcUpListeners` 仅用于对比旧版 `IPC_UP_` 通道
+
+主进程控制台会输出 `[Kotodama] 发送语音失败` 与原生桥状态；渲染进程会输出 `[Kotodama]` 前缀的错误。
 
 ## 开发
 
@@ -94,7 +120,8 @@ npm test           # 全部测试（转码部分需要 ffmpeg）
 
 测试包含三部分：
 
-- `test/preload.test.js`：用模拟的 Electron IPC 验证拖入文件路径解析、语音元素构造与 `sendMsg` 报文
+- `test/preload.test.js`：用模拟的 Electron IPC 验证拖入文件路径解析与发送委托
+- `test/native.test.js`：用模拟的 `RM_IPCFROM` 原生桥验证请求信封、语音元素与 `sendMsg`
 - `test/renderer.test.js`：用轻量 DOM 模拟验证当前会话识别与语音模式下的拖放拦截
 - `test/audio.test.js`：用 ffmpeg 生成 1.5 秒正弦波，验证 wav、mp3 与直接 SILK 三条路径
 
