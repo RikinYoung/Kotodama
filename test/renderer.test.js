@@ -254,6 +254,28 @@ async function main() {
     assert.equal(sends.length, 2);
     assert.deepEqual(sends[1].peer, { chatType: 2, peerUid: '20002', guildId: '' });
 
+    aioData = {
+        type: 2,
+        peer: { peerUin: 30003 }
+    };
+    const fourth = makeDropEvent({ name: 'group-alt.wav', size: 7, lastModified: 8 });
+    window.dispatch('drop', fourth);
+    await flush();
+
+    const sendsAfterAltGroup = calls.filter(call => call.type === 'sendVoice');
+    assert.deepEqual(sendsAfterAltGroup[2].peer, { chatType: 2, peerUid: '30003', guildId: '' });
+
+    aioData = {
+        type: 1,
+        peer: { peerUid: 'u_alt' }
+    };
+    const fifth = makeDropEvent({ name: 'friend-alt.wav', size: 9, lastModified: 10 });
+    window.dispatch('drop', fifth);
+    await flush();
+
+    const sendsAfterAltFriend = calls.filter(call => call.type === 'sendVoice');
+    assert.deepEqual(sendsAfterAltFriend[3].peer, { chatType: 1, peerUid: 'u_alt', guildId: '' });
+
     voiceMode = false;
     const preparesBefore = calls.filter(call => call.type === 'prepare').length;
     const third = makeDropEvent({ name: 'plain.wav', size: 5, lastModified: 6 });
