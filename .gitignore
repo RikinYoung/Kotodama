@@ -1,0 +1,17 @@
+# Reference projects, kept locally for migration research.
+/.liteQQ/
+/.QwQ/
+/.tmp-test/
+
+# Dependencies. silk-wasm is vendored so the plugin works without npm install.
+/node_modules/*
+!/node_modules/silk-wasm/
+!/node_modules/silk-wasm/**
+
+# Local artifacts
+*.log
+*.silk
+*.pcm
+*.zip
+.DS_Store
+Thumbs.db

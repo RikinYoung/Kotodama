@@ -1,0 +1,764 @@
+(function () {
+    'use strict';
+
+    const PLUGIN_ID = 'kotodama';
+    const NAMESPACE = (function () {
+        try {
+            if (typeof __self !== 'undefined' && __self && __self.meta && __self.meta.namespace) {
+                return String(__self.meta.namespace);
+            }
+        } catch {
+            // Fall back to the package name.
+        }
+        return PLUGIN_ID;
+    })();
+    const PACKAGE_JSON = {
+        name: NAMESPACE,
+        qwqnt: {
+            name: 'Kotodama',
+            icon: './static/icon.svg'
+        }
+    };
+    const DEFAULT_CONFIG = {
+        ffmpegPath: 'ffmpeg',
+        ffprobePath: 'ffprobe',
+        tempDir: '',
+        notifyOnError: true,
+        keepTempFiles: false
+    };
+
+    let config = { ...DEFAULT_CONFIG };
+    let dropBound = false;
+    let toastTimer = null;
+    let hakoPromise = null;
+    let settingsPromise = null;
+    let settingsRegistered = false;
+    let queue = Promise.resolve();
+    let cachedStore = null;
+
+    boot();
+
+    function boot() {
+        injectStyle();
+        bindDrop();
+        watchVueMounts();
+
+        waitForHako().then(hako => {
+            if (!hako) {
+                return;
+            }
+            loadConfig();
+            try {
+                hako.RendererEvents.onMessageWindowCreated(() => bindDrop());
+            } catch (error) {
+                console.warn('[Kotodama] 无法监听消息窗口事件:', error);
+            }
+            try {
+                hako.RendererEvents.onSettingsWindowCreated(() => {
+                    void ensureSettings();
+                });
+            } catch (error) {
+                console.warn('[Kotodama] 无法监听设置窗口事件:', error);
+            }
+            probeSettingsWindow();
+        });
+    }
+
+    /**
+     * Wait until qwqnt-hako has installed its renderer globals.
+     *
+     * @returns {Promise<{ RendererEvents: any, PluginSettings: any } | null>} Hako API.
+     */
+    function waitForHako() {
+        if (hakoPromise) {
+            return hakoPromise;
+        }
+        hakoPromise = new Promise(resolve => {
+            let attempts = 0;
+            const check = () => {
+                if (window.RendererEvents && window.PluginSettings) {
+                    resolve({
+                        RendererEvents: window.RendererEvents,
+                        PluginSettings: window.PluginSettings
+                    });
+                    return;
+                }
+                attempts += 1;
+                if (attempts > 300) {
+                    console.warn('[Kotodama] 等待 qwqnt-hako 超时，设置页将不可用');
+                    resolve(null);
+                    return;
+                }
+                setTimeout(check, 100);
+            };
+            check();
+        });
+        return hakoPromise;
+    }
+
+    /**
+     * QwQNT may inject the renderer after the settings window has already been
+     * created. Poll briefly for the settings DOM as a fallback for the missed
+     * RendererEvents callback.
+     */
+    function probeSettingsWindow() {
+        if (window.location.hash.indexOf('/setting') === -1) {
+            return;
+        }
+        let attempts = 0;
+        const timer = setInterval(() => {
+            attempts += 1;
+            if (settingsRegistered || attempts > 30) {
+                clearInterval(timer);
+                return;
+            }
+            if (document.querySelector('.setting-main .setting-tab')) {
+                clearInterval(timer);
+                void ensureSettings();
+            }
+        }, 1000);
+    }
+
+    /**
+     * Read the current configuration through qwqnt-hako.
+     */
+    function loadConfig() {
+        try {
+            const api = window.PluginSettings && window.PluginSettings.renderer;
+            if (api && typeof api.readConfig === 'function') {
+                config = normalizeConfig(api.readConfig(PLUGIN_ID, DEFAULT_CONFIG));
+                return;
+            }
+        } catch (error) {
+            console.warn('[Kotodama] 读取配置失败，使用默认值:', error);
+        }
+        config = normalizeConfig(DEFAULT_CONFIG);
+    }
+
+    /**
+     * Coerce a configuration object into the expected shape.
+     *
+     * @param {unknown} input Raw configuration.
+     * @returns {typeof DEFAULT_CONFIG} Normalised configuration.
+     */
+    function normalizeConfig(input) {
+        const value = input && typeof input === 'object' ? input : {};
+        return {
+            ffmpegPath: typeof value.ffmpegPath === 'string' && value.ffmpegPath.trim()
+                ? value.ffmpegPath.trim()
+                : DEFAULT_CONFIG.ffmpegPath,
+            ffprobePath: typeof value.ffprobePath === 'string' && value.ffprobePath.trim()
+                ? value.ffprobePath.trim()
+                : DEFAULT_CONFIG.ffprobePath,
+            tempDir: typeof value.tempDir === 'string' ? value.tempDir.trim() : '',
+            notifyOnError: value.notifyOnError !== false,
+            keepTempFiles: value.keepTempFiles === true
+        };
+    }
+
+    /**
+     * Inject the minimal CSS used by the toast.
+     */
+    function injectStyle() {
+        if (document.getElementById('kotodama-style')) {
+            return;
+        }
+        const style = document.createElement('style');
+        style.id = 'kotodama-style';
+        style.textContent = [
+            '#kotodama-toast {',
+            '  position: fixed;',
+            '  left: 50%;',
+            '  bottom: 48px;',
+            '  transform: translate(-50%, 12px);',
+            '  max-width: min(560px, 80vw);',
+            '  padding: 10px 14px;',
+            '  border-radius: 8px;',
+            '  background: rgba(32, 32, 32, 0.94);',
+            '  color: #fff;',
+            '  font-size: 13px;',
+            '  line-height: 1.5;',
+            '  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);',
+            '  opacity: 0;',
+            '  pointer-events: none;',
+            '  transition: opacity 0.18s ease, transform 0.18s ease;',
+            '  z-index: 2147483000;',
+            '  word-break: break-word;',
+            '}',
+            '#kotodama-toast.is-visible {',
+            '  opacity: 1;',
+            '  transform: translate(-50%, 0);',
+            '}'
+        ].join('\n');
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    /**
+     * Show a transient error message.
+     *
+     * @param {String} message Message to display.
+     */
+    function toast(message) {
+        console.warn('[Kotodama]', message);
+        if (!config.notifyOnError) {
+            return;
+        }
+        let element = document.getElementById('kotodama-toast');
+        if (!element) {
+            element = document.createElement('div');
+            element.id = 'kotodama-toast';
+            (document.body || document.documentElement).appendChild(element);
+        }
+        element.textContent = message;
+        element.classList.add('is-visible');
+        if (toastTimer) {
+            clearTimeout(toastTimer);
+        }
+        toastTimer = setTimeout(() => {
+            element.classList.remove('is-visible');
+            toastTimer = null;
+        }, 4000);
+    }
+
+    /**
+     * Attach the drop listener once.
+     */
+    function bindDrop() {
+        if (dropBound) {
+            return;
+        }
+        dropBound = true;
+        window.addEventListener('drop', handleDrop, true);
+    }
+
+    /**
+     * Whether QQ is currently showing the voice-record input.
+     *
+     * @returns {Boolean} True in voice input mode.
+     */
+    function isVoiceMode() {
+        return Boolean(document.querySelector('.audio-msg-input, .audio-msg-input__textarea'));
+    }
+
+    /**
+     * Serialise file processing so multiple drops cannot interleave.
+     *
+     * @param {Function} task Task returning a promise.
+     * @returns {Promise<any>} Task result.
+     */
+    function enqueue(task) {
+        const run = queue.then(task, task);
+        queue = run.catch(() => {});
+        return run;
+    }
+
+    /**
+     * Handle a drop in voice input mode.
+     *
+     * @param {DragEvent} event Drop event.
+     */
+    async function handleDrop(event) {
+        if (!isVoiceMode()) {
+            return;
+        }
+        const fileList = event.dataTransfer && event.dataTransfer.files;
+        if (!fileList || !fileList.length) {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        loadConfig();
+
+        const files = Array.from(fileList);
+        const metadata = files.map(file => ({
+            name: file.name,
+            size: file.size,
+            lastModified: file.lastModified
+        }));
+        // DataTransfer contents are only readable during the event, so read
+        // the URI fallback before awaiting anything.
+        const uriPaths = parseFileUris(event.dataTransfer);
+
+        // Let the preload capture listener finish recording paths first.
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        let paths = [];
+        try {
+            if (window.kotodama && typeof window.kotodama.resolveDroppedFiles === 'function') {
+                paths = await window.kotodama.resolveDroppedFiles(metadata) || [];
+            }
+        } catch (error) {
+            console.warn('[Kotodama] 解析拖入文件路径失败:', error);
+        }
+
+        for (let index = 0; index < files.length; index += 1) {
+            const file = files[index];
+            const filePath = paths[index]
+                || uriPaths[index]
+                || (typeof file.path === 'string' ? file.path : '');
+            if (!filePath) {
+                toast(`无法获取文件路径：${file.name}`);
+                continue;
+            }
+            await enqueue(() => sendFile(filePath, file.name));
+        }
+    }
+
+    /**
+     * Extract local paths from a DataTransfer's URI list.
+     *
+     * Chromium usually exposes dropped files as `file:///...` URIs. This is a
+     * last-resort fallback for Electron builds without `webUtils`.
+     *
+     * @param {DataTransfer} dataTransfer Drop data.
+     * @returns {Array<String>} Decoded local paths.
+     */
+    function parseFileUris(dataTransfer) {
+        let text = '';
+        try {
+            text = dataTransfer.getData('text/uri-list') || dataTransfer.getData('text/plain') || '';
+        } catch {
+            return [];
+        }
+        return text
+            .split(/\r?\n/)
+            .map(line => line.trim())
+            .filter(line => /^file:\/\//i.test(line))
+            .map(line => {
+                let value = line;
+                try {
+                    value = decodeURIComponent(value);
+                } catch {
+                    // Keep the undecoded value.
+                }
+                value = value.replace(/^file:\/\/\//i, '').replace(/^file:\/\//i, '');
+                if (/^\/[A-Za-z]:[\\/]/.test(value)) {
+                    value = value.slice(1).replace(/\//g, '\\');
+                } else if (/^[A-Za-z]:[\\/]/.test(value)) {
+                    value = value.replace(/\//g, '\\');
+                }
+                return value;
+            });
+    }
+
+    /**
+     * Convert and send one audio file.
+     *
+     * @param {String} filePath Absolute file path.
+     * @param {String} displayName File name used in messages.
+     */
+    async function sendFile(filePath, displayName) {
+        if (!window.kotodama) {
+            toast('Kotodama 的预加载脚本未就绪，请重启 QQ 后再试');
+            return;
+        }
+        const peer = getCurrentPeer();
+        if (!peer) {
+            toast('请先打开一个好友或群聊');
+            return;
+        }
+
+        let prepared = null;
+        try {
+            prepared = await window.kotodama.prepare(filePath);
+        } catch (error) {
+            toast(`处理 ${displayName} 失败：${error && error.message ? error.message : error}`);
+            return;
+        }
+        if (!prepared || !prepared.ok) {
+            toast(`处理 ${displayName} 失败：${(prepared && prepared.error) || '未知错误'}`);
+            return;
+        }
+
+        try {
+            const result = await window.kotodama.sendVoice(peer, prepared.path, prepared.duration);
+            if (!result || !result.ok) {
+                toast(`发送 ${displayName} 失败：${(result && result.error) || '未知错误'}`);
+            }
+        } catch (error) {
+            toast(`发送 ${displayName} 失败：${error && error.message ? error.message : error}`);
+        } finally {
+            if (prepared.temporary) {
+                try {
+                    await window.kotodama.cleanup(prepared.path);
+                } catch (error) {
+                    console.warn('[Kotodama] 清理临时文件失败:', error);
+                }
+            }
+        }
+    }
+
+    /**
+     * Resolve the currently opened chat from QQ's Vue store.
+     *
+     * @returns {{ chatType: Number, peerUid: String, guildId: String } | null} Chat peer.
+     */
+    function getCurrentPeer() {
+        const store = getVueStore();
+        const aio = store && store.state && store.state.common_Aio && store.state.common_Aio.curAioData;
+        if (!aio) {
+            return null;
+        }
+
+        const header = aio.header || aio.peer || {};
+        const chatType = Number(aio.chatType || header.chatType);
+        const uin = stringValue(header.uin, aio.peerUin, aio.uin);
+        const uid = stringValue(header.uid, aio.peerUid, aio.uid);
+
+        if (chatType === 1 && uid) {
+            return { chatType: 1, peerUid: uid, guildId: '' };
+        }
+        if (chatType === 2 && uin) {
+            return { chatType: 2, peerUid: uin, guildId: '' };
+        }
+        return null;
+    }
+
+    /**
+     * Cache QQ's Vuex store from QwQNT's component-mount event.
+     *
+     * QwQNT augments `WindowEventMap` with `vue:component-mount`, which is a
+     * more stable way to reach the running Vue application than guessing at
+     * DOM expando properties.
+     */
+    function watchVueMounts() {
+        window.addEventListener('vue:component-mount', event => {
+            try {
+                const instance = event && event.detail;
+                const store = instance && instance.appContext
+                    && instance.appContext.config
+                    && instance.appContext.config.globalProperties
+                    && instance.appContext.config.globalProperties.$store;
+                if (store && store.state && store.state.common_Aio) {
+                    cachedStore = store;
+                }
+            } catch {
+                // Ignore unrelated component events.
+            }
+        });
+    }
+
+    /**
+     * Locate QQ's Vuex store across known QQ shells.
+     *
+     * @returns {any | null} Vuex store.
+     */
+    function getVueStore() {
+        if (cachedStore && cachedStore.state && cachedStore.state.common_Aio) {
+            return cachedStore;
+        }
+
+        const candidates = [
+            window.app,
+            document.getElementById('app'),
+            document.querySelector('.app'),
+            document.body
+        ];
+        for (const candidate of candidates) {
+            const app = candidate && candidate.__vue_app__;
+            const store = app && app.config && app.config.globalProperties
+                && app.config.globalProperties.$store;
+            if (store) {
+                cachedStore = store;
+                return store;
+            }
+        }
+
+        const hook = window.__VUE_DEVTOOLS_GLOBAL_HOOK__;
+        if (hook && hook.apps && typeof hook.apps.values === 'function') {
+            for (const app of hook.apps.values()) {
+                const store = app && app.config && app.config.globalProperties
+                    && app.config.globalProperties.$store;
+                if (store) {
+                    cachedStore = store;
+                    return store;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Return the first non-empty string among the arguments.
+     *
+     * @param {...any} values Candidate values.
+     * @returns {String} First non-empty value, or an empty string.
+     */
+    function stringValue() {
+        for (let index = 0; index < arguments.length; index += 1) {
+            const value = arguments[index];
+            if (value !== undefined && value !== null && String(value) !== '') {
+                return String(value);
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Register the settings page once.
+     *
+     * @returns {Promise<void>} Resolves when registration has been attempted.
+     */
+    async function ensureSettings() {
+        if (settingsRegistered) {
+            return;
+        }
+        if (settingsPromise) {
+            return settingsPromise;
+        }
+        settingsPromise = (async () => {
+            const hako = await waitForHako();
+            if (!hako || settingsRegistered) {
+                return;
+            }
+            try {
+                const view = await hako.PluginSettings.renderer.registerPluginSettings(PACKAGE_JSON);
+                if (!view) {
+                    return;
+                }
+                settingsRegistered = true;
+                renderSettings(view, hako.PluginSettings.renderer);
+            } catch (error) {
+                console.warn('[Kotodama] 注册设置页失败:', error);
+            } finally {
+                settingsPromise = null;
+            }
+        })();
+        return settingsPromise;
+    }
+
+    /**
+     * Build the settings UI inside the tab view returned by qwqnt-hako.
+     *
+     * @param {HTMLElement} view Tab content container.
+     * @param {any} api `PluginSettings.renderer`.
+     */
+    function renderSettings(view, api) {
+        const current = readRendererConfig(api);
+        const wrapper = document.createElement('div');
+        wrapper.className = 'kotodama-settings';
+        wrapper.innerHTML = [
+            '<style>',
+            '.kotodama-settings { padding-bottom: 24px; }',
+            '.kotodama-settings .kd-field { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }',
+            '.kotodama-settings .kd-hint { color: var(--text_secondary, #888); font-size: min(var(--font_size_2), 16px); line-height: 1.4; }',
+            '.kotodama-settings .kd-input { width: 260px; max-width: 42vw; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border_dark, rgba(127, 127, 127, 0.35)); background: var(--fill_light_primary, rgba(127, 127, 127, 0.08)); color: var(--text_primary, inherit); outline: none; }',
+            '.kotodama-settings .kd-input:focus { border-color: var(--brand_standard, #0099ff); }',
+            '.kotodama-settings .kd-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }',
+            '.kotodama-settings .kd-button { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--brand_standard, #0099ff); background: var(--brand_standard, #0099ff); color: var(--on_brand_primary, #fff); cursor: pointer; font-size: 12px; }',
+            '.kotodama-settings .kd-button:hover { opacity: 0.88; }',
+            '.kotodama-settings .kd-button-secondary { background: transparent; color: var(--text_primary, inherit); border-color: var(--border_dark, rgba(127, 127, 127, 0.35)); }',
+            '.kotodama-settings .kd-status { color: var(--text_secondary, #888); font-size: 12px; word-break: break-all; }',
+            '.kotodama-settings .kd-status[data-kind="ok"] { color: var(--text_success, #2aa675); }',
+            '.kotodama-settings .kd-status[data-kind="error"] { color: var(--text_error, #e05a5a); }',
+            '</style>',
+            '<setting-section data-title="音频转换">',
+            '  <setting-panel>',
+            '    <setting-list data-direction="column">',
+            '      <setting-item data-direction="row">',
+            '        <div class="kd-field">',
+            '          <setting-text>FFmpeg 路径</setting-text>',
+            '          <span class="kd-hint">填写可执行文件路径；仅填 ffmpeg 时从环境变量 PATH 查找。</span>',
+            '        </div>',
+            `        <input id="kd-ffmpeg" class="kd-input" type="text" spellcheck="false" value="${escapeAttribute(current.ffmpegPath)}"/>`,
+            '      </setting-item>',
+            '      <setting-item data-direction="row">',
+            '        <div class="kd-field">',
+            '          <setting-text>FFprobe 路径</setting-text>',
+            '          <span class="kd-hint">用于读取音频采样率；通常与 FFmpeg 位于同一目录。</span>',
+            '        </div>',
+            `        <input id="kd-ffprobe" class="kd-input" type="text" spellcheck="false" value="${escapeAttribute(current.ffprobePath)}"/>`,
+            '      </setting-item>',
+            '      <setting-item data-direction="row">',
+            '        <div class="kd-field">',
+            '          <setting-text>临时文件目录</setting-text>',
+            '          <span class="kd-hint" id="kd-temp-info">留空时使用 QwQNT 数据目录下的 kotodama/temp。</span>',
+            '        </div>',
+            `        <input id="kd-temp" class="kd-input" type="text" spellcheck="false" placeholder="留空使用默认目录" value="${escapeAttribute(current.tempDir)}"/>`,
+            '      </setting-item>',
+            '    </setting-list>',
+            '  </setting-panel>',
+            '</setting-section>',
+            '<setting-section data-title="行为">',
+            '  <setting-panel>',
+            '    <setting-list data-direction="column">',
+            '      <setting-item data-direction="row">',
+            '        <div class="kd-field">',
+            '          <setting-text>发送失败时显示提示</setting-text>',
+            '          <span class="kd-hint">关闭后只写入控制台日志。</span>',
+            '        </div>',
+            '        <setting-switch id="kd-notify"></setting-switch>',
+            '      </setting-item>',
+            '      <setting-item data-direction="row">',
+            '        <div class="kd-field">',
+            '          <setting-text>发送后保留临时文件</setting-text>',
+            '          <span class="kd-hint">仅供排查问题使用，开启后临时目录会持续增长。</span>',
+            '        </div>',
+            '        <setting-switch id="kd-keep"></setting-switch>',
+            '      </setting-item>',
+            '      <setting-item data-direction="row">',
+            '        <div class="kd-field">',
+            '          <setting-text>工具</setting-text>',
+            '          <span class="kd-hint">检测当前配置下的 FFmpeg / FFprobe 是否可用。</span>',
+            '        </div>',
+            '        <div class="kd-actions">',
+            '          <button id="kd-check" class="kd-button" type="button">检测 FFmpeg</button>',
+            '          <button id="kd-open-temp" class="kd-button kd-button-secondary" type="button">打开临时目录</button>',
+            '        </div>',
+            '      </setting-item>',
+            '      <setting-item data-direction="row">',
+            '        <span id="kd-status" class="kd-status"></span>',
+            '      </setting-item>',
+            '    </setting-list>',
+            '  </setting-panel>',
+            '</setting-section>'
+        ].join('\n');
+
+        view.appendChild(wrapper);
+
+        const $ = id => wrapper.querySelector('#' + id);
+        const ffmpegInput = $('kd-ffmpeg');
+        const ffprobeInput = $('kd-ffprobe');
+        const tempInput = $('kd-temp');
+        const notifySwitch = $('kd-notify');
+        const keepSwitch = $('kd-keep');
+        const status = $('kd-status');
+        const tempInfo = $('kd-temp-info');
+
+        let settingsConfig = current;
+
+        const persist = patch => {
+            settingsConfig = normalizeConfig({ ...settingsConfig, ...patch });
+            try {
+                api.writeConfig(PLUGIN_ID, settingsConfig);
+            } catch (error) {
+                console.warn('[Kotodama] 写入配置失败:', error);
+            }
+            config = settingsConfig;
+        };
+
+        const showStatus = (message, kind) => {
+            status.textContent = message;
+            if (kind) {
+                status.setAttribute('data-kind', kind);
+            } else {
+                status.removeAttribute('data-kind');
+            }
+        };
+
+        const refreshTempInfo = () => {
+            if (tempInput.value.trim()) {
+                tempInfo.textContent = '留空时使用 QwQNT 数据目录下的 kotodama/temp。';
+                return;
+            }
+            if (!window.kotodama) {
+                return;
+            }
+            window.kotodama.getTempDir().then(directory => {
+                tempInfo.textContent = `当前临时目录：${directory}`;
+            }).catch(() => {});
+        };
+
+        ffmpegInput.addEventListener('change', () => {
+            persist({ ffmpegPath: ffmpegInput.value.trim() || DEFAULT_CONFIG.ffmpegPath });
+            ffmpegInput.value = settingsConfig.ffmpegPath;
+        });
+        ffprobeInput.addEventListener('change', () => {
+            persist({ ffprobePath: ffprobeInput.value.trim() || DEFAULT_CONFIG.ffprobePath });
+            ffprobeInput.value = settingsConfig.ffprobePath;
+        });
+        tempInput.addEventListener('change', () => {
+            persist({ tempDir: tempInput.value.trim() });
+            tempInput.value = settingsConfig.tempDir;
+            refreshTempInfo();
+        });
+
+        bindSwitch(notifySwitch, settingsConfig.notifyOnError, next => {
+            persist({ notifyOnError: next });
+        });
+        bindSwitch(keepSwitch, settingsConfig.keepTempFiles, next => {
+            persist({ keepTempFiles: next });
+        });
+
+        $('kd-check').addEventListener('click', async () => {
+            if (!window.kotodama) {
+                showStatus('Kotodama 预加载脚本不可用', 'error');
+                return;
+            }
+            showStatus('正在检测…', '');
+            try {
+                const result = await window.kotodama.checkFfmpeg();
+                if (result && result.ok) {
+                    showStatus(`${result.ffmpeg} / ${result.ffprobe}`, 'ok');
+                } else {
+                    showStatus((result && result.error) || '检测失败', 'error');
+                }
+            } catch (error) {
+                showStatus(error && error.message ? error.message : String(error), 'error');
+            }
+        });
+
+        $('kd-open-temp').addEventListener('click', async () => {
+            if (!window.kotodama) {
+                showStatus('Kotodama 预加载脚本不可用', 'error');
+                return;
+            }
+            try {
+                const error = await window.kotodama.openTempDir();
+                if (error) {
+                    showStatus(error, 'error');
+                }
+            } catch (error) {
+                showStatus(error && error.message ? error.message : String(error), 'error');
+            }
+        });
+
+        refreshTempInfo();
+    }
+
+    /**
+     * Read configuration from the renderer API.
+     *
+     * @param {any} api `PluginSettings.renderer`.
+     * @returns {typeof DEFAULT_CONFIG} Configuration.
+     */
+    function readRendererConfig(api) {
+        try {
+            return normalizeConfig(api.readConfig(PLUGIN_ID, DEFAULT_CONFIG));
+        } catch (error) {
+            console.warn('[Kotodama] 读取设置失败:', error);
+            return normalizeConfig(DEFAULT_CONFIG);
+        }
+    }
+
+    /**
+     * Bind a qwqnt-hako setting-switch.
+     *
+     * @param {HTMLElement} element Switch element.
+     * @param {Boolean} value Initial value.
+     * @param {(value: Boolean) => void} onChange Change callback.
+     */
+    function bindSwitch(element, value, onChange) {
+        element.toggleAttribute('is-active', value === true);
+        element.addEventListener('click', () => {
+            const next = !element.hasAttribute('is-active');
+            element.toggleAttribute('is-active', next);
+            onChange(next);
+        });
+    }
+
+    /**
+     * Escape a value for an HTML attribute.
+     *
+     * @param {String} value Raw value.
+     * @returns {String} Escaped value.
+     */
+    function escapeAttribute(value) {
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/"/g, '&quot;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+    }
+})();

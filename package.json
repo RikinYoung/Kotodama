@@ -1,0 +1,40 @@
+{
+  "$schema": "https://raw.githubusercontent.com/qwqnt-community/types/main/plugin.schema.json",
+  "name": "kotodama",
+  "version": "2.0.0",
+  "description": "A QwQNT plugin that sends audio files as QQ voice messages.",
+  "type": "commonjs",
+  "main": "main/index.js",
+  "author": "xtaw",
+  "license": "MIT",
+  "keywords": [
+    "qwqnt",
+    "qqnt",
+    "plugin",
+    "voice",
+    "audio",
+    "silk"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test/audio.test.js",
+    "check": "node scripts/check.js"
+  },
+  "dependencies": {
+    "silk-wasm": "^3.3.4"
+  },
+  "qwqnt": {
+    "name": "Kotodama",
+    "icon": "./static/icon.svg",
+    "inject": {
+      "main": "./main/index.js",
+      "preload": "./preload/index.js",
+      "renderer": "./renderer/index.js"
+    },
+    "dependencies": {
+      "qwqnt-hako": "^1.0.3"
+    }
+  }
+}
