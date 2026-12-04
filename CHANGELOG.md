@@ -1,6 +1,15 @@
 # Changelog
 
-## 2.0.0
+## 0.2.0
+
+- 修复已打开好友/群聊仍提示“请先打开一个好友或群聊”的问题：改为从 `.aio` 元素的 Vue 组件实例读取 `commonAioStore.curAioData`，并保留旧版 Vuex 路径兜底
+- 会话识别失败时给出更明确的错误信息
+- 按 QwQNT 插件规范将包名/目录名调整为 `qwqnt-kotodama`
+- 版本号调整为 `0.2.0`，IPC 通道统一使用 `qwqnt-kotodama:` 前缀
+- 设置页直接使用 QwQNT 注入的 `package.json`，不再自行拼接元数据
+- 更新测试以覆盖当前 QQ 的 AIO 组件结构
+
+## 0.1.0
 
 - 重构为 QwQNT 插件，插件名改为 Kotodama
 - 移除 Euphony 依赖，原生 IPC、语音元素构造与消息发送改由插件自身实现

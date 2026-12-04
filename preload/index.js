@@ -110,7 +110,7 @@ async function getWebContentsId() {
         return cachedWebContentsId;
     }
     try {
-        const id = await ipcRenderer.invoke('kotodama:get-web-contents-id');
+        const id = await ipcRenderer.invoke('qwqnt-kotodama:get-web-contents-id');
         if (id) {
             cachedWebContentsId = String(id);
             return cachedWebContentsId;
@@ -319,11 +319,11 @@ async function sendVoice(peer, filePath, duration) {
 }
 
 contextBridge.exposeInMainWorld('kotodama', {
-    prepare: filePath => ipcRenderer.invoke('kotodama:prepare', filePath),
-    cleanup: filePath => ipcRenderer.invoke('kotodama:cleanup', filePath),
+    prepare: filePath => ipcRenderer.invoke('qwqnt-kotodama:prepare', filePath),
+    cleanup: filePath => ipcRenderer.invoke('qwqnt-kotodama:cleanup', filePath),
     sendVoice,
     resolveDroppedFiles,
-    checkFfmpeg: () => ipcRenderer.invoke('kotodama:check-ffmpeg'),
-    getTempDir: () => ipcRenderer.invoke('kotodama:get-temp-dir'),
-    openTempDir: () => ipcRenderer.invoke('kotodama:open-temp-dir')
+    checkFfmpeg: () => ipcRenderer.invoke('qwqnt-kotodama:check-ffmpeg'),
+    getTempDir: () => ipcRenderer.invoke('qwqnt-kotodama:get-temp-dir'),
+    openTempDir: () => ipcRenderer.invoke('qwqnt-kotodama:open-temp-dir')
 });

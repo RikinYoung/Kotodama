@@ -38,7 +38,7 @@ class FakeIpcRenderer extends EventEmitter {
     }
 
     invoke(channel) {
-        if (channel === 'kotodama:get-web-contents-id') {
+        if (channel === 'qwqnt-kotodama:get-web-contents-id') {
             return Promise.resolve(WEB_CONTENTS_ID);
         }
         return Promise.resolve(null);

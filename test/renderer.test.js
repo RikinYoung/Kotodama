@@ -87,24 +87,21 @@ class FakeElement {
     remove() {}
 }
 
-const appElement = new FakeElement('div');
-const store = {
-    state: {
-        common_Aio: {
-            curAioData: {
-                chatType: 1,
-                header: { uin: '10001', uid: 'u_10001' }
-            }
-        }
+let aioData = {
+    chatType: 1,
+    header: { uin: '10001', uid: 'u_10001' }
+};
+const aioStore = {
+    get curAioData() {
+        return aioData;
     }
 };
-appElement.__vue_app__ = {
-    config: {
-        globalProperties: {
-            $store: store
-        }
+const aioElement = new FakeElement('div');
+aioElement.__VUE__ = [{
+    proxy: {
+        commonAioStore: aioStore
     }
-};
+}];
 
 let voiceMode = true;
 const voiceInput = new FakeElement('div');
@@ -116,10 +113,13 @@ const document = {
     head,
     body,
     documentElement,
-    getElementById(id) {
-        return id === 'app' ? appElement : null;
+    getElementById() {
+        return null;
     },
     querySelector(selector) {
+        if (selector === '.aio.vue-component' || selector === '.aio') {
+            return aioElement;
+        }
         if (selector.indexOf('audio-msg-input') !== -1) {
             return voiceMode ? voiceInput : null;
         }
@@ -242,7 +242,7 @@ async function main() {
     assert.ok(cleanup);
     assert.equal(cleanup.filePath, 'C:\\temp\\kotodama-out.silk');
 
-    store.state.common_Aio.curAioData = {
+    aioData = {
         chatType: 2,
         header: { uin: '20002', uid: 'u_group' }
     };

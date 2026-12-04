@@ -47,7 +47,7 @@ async function getBinaryVersion(binary, flag) {
     return String(stdout || stderr || '').split(/\r?\n/)[0].trim();
 }
 
-register('kotodama:get-web-contents-id', event => event.sender.id);
+register('qwqnt-kotodama:get-web-contents-id', event => event.sender.id);
 
 /**
  * Convert a dropped file into a SILK file ready to be sent.
@@ -55,7 +55,7 @@ register('kotodama:get-web-contents-id', event => event.sender.id);
  * The renderer receives only the resulting path, duration and a flag telling it
  * whether the path is temporary and has to be cleaned up after sending.
  */
-register('kotodama:prepare', async (_event, filePath) => {
+register('qwqnt-kotodama:prepare', async (_event, filePath) => {
     if (typeof filePath !== 'string' || !filePath) {
         return { ok: false, error: '无效的文件路径' };
     }
@@ -77,7 +77,7 @@ register('kotodama:prepare', async (_event, filePath) => {
     }
 });
 
-register('kotodama:cleanup', async (_event, filePath) => {
+register('qwqnt-kotodama:cleanup', async (_event, filePath) => {
     if (typeof filePath !== 'string' || !TEMP_FILES.has(filePath)) {
         return { ok: true };
     }
@@ -90,9 +90,9 @@ register('kotodama:cleanup', async (_event, filePath) => {
     return { ok: true };
 });
 
-register('kotodama:get-temp-dir', () => resolveTempDir(readConfig()));
+register('qwqnt-kotodama:get-temp-dir', () => resolveTempDir(readConfig()));
 
-register('kotodama:open-temp-dir', async () => {
+register('qwqnt-kotodama:open-temp-dir', async () => {
     const directory = resolveTempDir(readConfig());
     try {
         await fsp.mkdir(directory, { recursive: true });
@@ -103,7 +103,7 @@ register('kotodama:open-temp-dir', async () => {
     }
 });
 
-register('kotodama:check-ffmpeg', async () => {
+register('qwqnt-kotodama:check-ffmpeg', async () => {
     const config = readConfig();
     const result = { ok: true, ffmpeg: '', ffprobe: '' };
     try {

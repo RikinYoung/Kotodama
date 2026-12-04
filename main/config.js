@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 /** The namespace used by QwQNT and by qwqnt-hako for this plugin. */
-const PLUGIN_ID = 'kotodama';
+const PLUGIN_ID = 'qwqnt-kotodama';
 
 /** Default configuration, also used as the template for a fresh config file. */
 const DEFAULT_CONFIG = Object.freeze({

@@ -1,7 +1,25 @@
 (function () {
     'use strict';
 
-    const PLUGIN_ID = 'kotodama';
+    const FALLBACK_PACKAGE_JSON = {
+        name: 'qwqnt-kotodama',
+        version: '0.2.0',
+        qwqnt: {
+            name: 'Kotodama',
+            icon: './static/icon.svg'
+        }
+    };
+    const PACKAGE_JSON = (function () {
+        try {
+            if (typeof __self !== 'undefined' && __self && __self.meta && __self.meta.packageJson) {
+                return __self.meta.packageJson;
+            }
+        } catch {
+            // Fall back to the bundled metadata.
+        }
+        return FALLBACK_PACKAGE_JSON;
+    })();
+    const PLUGIN_ID = PACKAGE_JSON.name || FALLBACK_PACKAGE_JSON.name;
     const NAMESPACE = (function () {
         let selfNamespace = '';
         try {
@@ -30,13 +48,7 @@
         }
         return selfNamespace || PLUGIN_ID;
     })();
-    const PACKAGE_JSON = {
-        name: NAMESPACE,
-        qwqnt: {
-            name: 'Kotodama',
-            icon: './static/icon.svg'
-        }
-    };
+    const SETTINGS_PACKAGE = { ...PACKAGE_JSON, name: NAMESPACE };
     const DEFAULT_CONFIG = {
         ffmpegPath: 'ffmpeg',
         ffprobePath: 'ffprobe',
@@ -54,7 +66,8 @@
     let settingsPromise = null;
     let settingsRegistered = false;
     let queue = Promise.resolve();
-    let cachedStore = null;
+    let cachedAioStore = null;
+    let cachedVuexStore = null;
 
     boot();
 
@@ -375,11 +388,12 @@
             toast('Kotodama 的预加载脚本未就绪，请重启 QQ 后再试');
             return;
         }
-        const peer = getCurrentPeer();
-        if (!peer) {
-            toast('请先打开一个好友或群聊');
+        const current = resolveCurrentPeer();
+        if (!current.peer) {
+            toast(current.error || '无法识别当前聊天');
             return;
         }
+        const peer = current.peer;
 
         let prepared = null;
         try {
@@ -412,48 +426,220 @@
     }
 
     /**
-     * Resolve the currently opened chat from QQ's Vue store.
+     * Resolve the current chat peer from QQ's AIO component.
      *
-     * @returns {{ chatType: Number, peerUid: String, guildId: String } | null} Chat peer.
+     * @returns {{ peer: Object | null, error?: String }} Resolved peer or an error message.
      */
-    function getCurrentPeer() {
-        const store = getVueStore();
-        const aio = store && store.state && store.state.common_Aio && store.state.common_Aio.curAioData;
+    function resolveCurrentPeer() {
+        const aio = getCurrentAioData();
         if (!aio) {
-            return null;
+            const aioElement = document.querySelector('.aio');
+            console.warn('[Kotodama] 未找到当前会话数据', {
+                aio: Boolean(aioElement),
+                vueInstances: aioElement ? getVueInstances(aioElement).length : 0
+            });
+            return {
+                peer: null,
+                error: '无法读取当前聊天信息，请切换到聊天窗口后重试'
+            };
+        }
+        const peer = peerFromAio(aio);
+        if (!peer) {
+            console.warn('[Kotodama] 无法解析当前会话，AIO 字段:', Object.keys(aio));
+            return {
+                peer: null,
+                error: '暂不支持当前会话类型，仅支持好友和群聊'
+            };
+        }
+        return { peer };
+    }
+
+    /**
+     * Read the current AIO data from QQ's `.aio` component.
+     *
+     * QQ moved the active chat from the global Vuex `common_Aio.curAioData`
+     * into the AIO component's `commonAioStore`. Reading the component through
+     * its `__VUE__` instances matches how current QQ/QwQNT plugins do it.
+     *
+     * @returns {Object | null} Current AIO data.
+     */
+    function getCurrentAioData() {
+        if (cachedAioStore && cachedAioStore.curAioData) {
+            return cachedAioStore.curAioData;
         }
 
-        const header = aio.header || aio.peer || {};
-        const chatType = Number(aio.chatType || header.chatType);
-        const uin = stringValue(header.uin, aio.peerUin, aio.uin);
-        const uid = stringValue(header.uid, aio.peerUid, aio.uid);
-
-        if (chatType === 1 && uid) {
-            return { chatType: 1, peerUid: uid, guildId: '' };
+        const selectors = ['.aio.vue-component', '.aio', '.chat-msg-area', '#app'];
+        for (const selector of selectors) {
+            const element = document.querySelector(selector);
+            if (!element) {
+                continue;
+            }
+            const aio = readAioData(element);
+            if (aio) {
+                return aio;
+            }
         }
-        if (chatType === 2 && uin) {
-            return { chatType: 2, peerUid: uin, guildId: '' };
+
+        const store = getVueStore();
+        return (store
+            && store.state
+            && store.state.common_Aio
+            && store.state.common_Aio.curAioData)
+            || null;
+    }
+
+    /**
+     * Try known AIO store paths on an element's Vue instances.
+     *
+     * @param {Element} element DOM element that owns the AIO component.
+     * @returns {Object | undefined} AIO data.
+     */
+    function readAioData(element) {
+        const paths = [
+            'commonAioStore.curAioData',
+            'commonAioStore.aioData',
+            'commonAioStore.currentAio',
+            'aioStore.curAioData'
+        ];
+        for (const path of paths) {
+            const value = probeVue(element, path);
+            if (value) {
+                return value;
+            }
+        }
+        return probeVue(element, '$store.state.common_Aio.curAioData')
+            || probeVue(element, '$store.state.common_Aio.aioData');
+    }
+
+    /**
+     * Read a property path from an element's Vue component instances.
+     *
+     * @param {Element} element DOM element.
+     * @param {String} path Dot-separated property path.
+     * @returns {any} Property value, or undefined.
+     */
+    function probeVue(element, path) {
+        const keys = path.split('.');
+        for (const instance of getVueInstances(element)) {
+            for (const root of ['proxy', 'ctx']) {
+                try {
+                    let value = instance[root];
+                    for (const key of keys) {
+                        if (value === undefined || value === null) {
+                            break;
+                        }
+                        value = value[key];
+                    }
+                    if (value !== undefined && value !== null) {
+                        return value;
+                    }
+                } catch {
+                    // Ignore getters that throw.
+                }
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * Collect Vue instances attached to an element by QwQNT/QQ.
+     *
+     * @param {Element} element DOM element.
+     * @returns {Array<any>} Component instances.
+     */
+    function getVueInstances(element) {
+        if (!element) {
+            return [];
+        }
+        const instances = [];
+        if (Array.isArray(element.__VUE__)) {
+            instances.push(...element.__VUE__);
+        }
+        if (element.__vueParentComponent) {
+            instances.push(element.__vueParentComponent);
+        }
+        return Array.from(new Set(instances.filter(Boolean)));
+    }
+
+    /**
+     * Convert AIO data into a sendMsg peer.
+     *
+     * @param {Object} aio AIO data.
+     * @returns {{ chatType: Number, peerUid: String, guildId: String } | null} Peer.
+     */
+    function peerFromAio(aio) {
+        const header = aio.header || {};
+        const peer = aio.peer || {};
+        const contact = aio.contact || {};
+        const headerPeer = header.peer || {};
+        const headerContact = header.contact || {};
+        const chatTypes = [
+            aio.chatType,
+            aio.type,
+            aio.aioType,
+            peer.chatType,
+            contact.chatType,
+            header.chatType,
+            header.type,
+            headerPeer.chatType,
+            headerContact.chatType
+        ].map(Number).filter(type => type > 0);
+        const chatType = chatTypes[0];
+
+        const uid = firstString(
+            aio.peerUid,
+            peer.peerUid,
+            header.peerUid,
+            header.uid,
+            headerPeer.peerUid
+        );
+        const uin = firstNumericUin(
+            aio.peerUin,
+            peer.peerUin,
+            header.uin,
+            header.peerUin,
+            header.uid,
+            header.peerUid
+        );
+
+        if (chatType === 2) {
+            const groupCode = uin || uid;
+            return groupCode
+                ? { chatType: 2, peerUid: groupCode, guildId: '' }
+                : null;
+        }
+        if (chatType === 1) {
+            return uid
+                ? { chatType: 1, peerUid: uid, guildId: '' }
+                : null;
         }
         return null;
     }
 
     /**
-     * Cache QQ's Vuex store from QwQNT's component-mount event.
+     * Cache QQ's AIO/Vuex store from QwQNT's component-mount event.
      *
-     * QwQNT augments `WindowEventMap` with `vue:component-mount`, which is a
-     * more stable way to reach the running Vue application than guessing at
-     * DOM expando properties.
+     * QwQNT augments `WindowEventMap` with `vue:component-mount`.
      */
     function watchVueMounts() {
         window.addEventListener('vue:component-mount', event => {
             try {
                 const instance = event && event.detail;
-                const store = instance && instance.appContext
+                const proxy = instance && instance.proxy;
+                if (proxy && proxy.commonAioStore) {
+                    cachedAioStore = proxy.commonAioStore;
+                }
+                const store = proxy && proxy.$store;
+                if (store && store.state && store.state.common_Aio) {
+                    cachedVuexStore = store;
+                }
+                const globalStore = instance
+                    && instance.appContext
                     && instance.appContext.config
                     && instance.appContext.config.globalProperties
                     && instance.appContext.config.globalProperties.$store;
-                if (store && store.state && store.state.common_Aio) {
-                    cachedStore = store;
+                if (globalStore && globalStore.state && globalStore.state.common_Aio) {
+                    cachedVuexStore = globalStore;
                 }
             } catch {
                 // Ignore unrelated component events.
@@ -462,13 +648,13 @@
     }
 
     /**
-     * Locate QQ's Vuex store across known QQ shells.
+     * Locate QQ's Vuex store across known QQ shells (legacy fallback).
      *
      * @returns {any | null} Vuex store.
      */
     function getVueStore() {
-        if (cachedStore && cachedStore.state && cachedStore.state.common_Aio) {
-            return cachedStore;
+        if (cachedVuexStore && cachedVuexStore.state && cachedVuexStore.state.common_Aio) {
+            return cachedVuexStore;
         }
 
         const candidates = [
@@ -482,7 +668,7 @@
             const store = app && app.config && app.config.globalProperties
                 && app.config.globalProperties.$store;
             if (store) {
-                cachedStore = store;
+                cachedVuexStore = store;
                 return store;
             }
         }
@@ -493,7 +679,7 @@
                 const store = app && app.config && app.config.globalProperties
                     && app.config.globalProperties.$store;
                 if (store) {
-                    cachedStore = store;
+                    cachedVuexStore = store;
                     return store;
                 }
             }
@@ -507,11 +693,31 @@
      * @param {...any} values Candidate values.
      * @returns {String} First non-empty value, or an empty string.
      */
-    function stringValue() {
+    function firstString() {
         for (let index = 0; index < arguments.length; index += 1) {
             const value = arguments[index];
             if (value !== undefined && value !== null && String(value) !== '') {
                 return String(value);
+            }
+        }
+        return '';
+    }
+
+    /**
+     * Return the first numeric QQ uin among the arguments.
+     *
+     * @param {...any} values Candidate values.
+     * @returns {String} Numeric uin, or an empty string.
+     */
+    function firstNumericUin() {
+        for (let index = 0; index < arguments.length; index += 1) {
+            const value = arguments[index];
+            if (value === undefined || value === null) {
+                continue;
+            }
+            const text = String(value);
+            if (/^[1-9]\d*$/.test(text)) {
+                return text;
             }
         }
         return '';
@@ -535,7 +741,7 @@
                 return;
             }
             try {
-                const view = await hako.PluginSettings.renderer.registerPluginSettings(PACKAGE_JSON);
+                const view = await hako.PluginSettings.renderer.registerPluginSettings(SETTINGS_PACKAGE);
                 if (!view) {
                     return;
                 }
@@ -595,7 +801,7 @@
             '      <setting-item data-direction="row">',
             '        <div class="kd-field">',
             '          <setting-text>临时文件目录</setting-text>',
-            '          <span class="kd-hint" id="kd-temp-info">留空时使用 QwQNT 数据目录下的 kotodama/temp。</span>',
+            '          <span class="kd-hint" id="kd-temp-info">留空时使用 QwQNT 数据目录下的 qwqnt-kotodama/temp。</span>',
             '        </div>',
             `        <input id="kd-temp" class="kd-input" type="text" spellcheck="false" placeholder="留空使用默认目录" value="${escapeAttribute(current.tempDir)}"/>`,
             '      </setting-item>',
@@ -679,7 +885,7 @@
 
         const refreshTempInfo = () => {
             if (tempInput.value.trim()) {
-                tempInfo.textContent = '留空时使用 QwQNT 数据目录下的 kotodama/temp。';
+                tempInfo.textContent = '留空时使用 QwQNT 数据目录下的 qwqnt-kotodama/temp。';
                 return;
             }
             if (!window.kotodama) {

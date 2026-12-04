@@ -2,6 +2,10 @@
 
 Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入模式下，把拖入的音频文件直接作为 QQ 语音消息发送。
 
+- 插件包名 / 目录名：`qwqnt-kotodama`
+- 显示名称：`Kotodama`
+- 当前版本：`0.2.0`
+
 本项目重构自 [xtaw/LiteLoaderQQNT-Audio-Sender](https://github.com/xtaw/LiteLoaderQQNT-Audio-Sender)。原插件依赖 [Euphony](https://github.com/xtaw/LiteLoaderQQNT-Euphony) 提供的消息与原生调用封装；Euphony 失效后，Kotodama 在 QwQNT 插件体系内重新实现了所需的原生调用、语音元素构造和设置界面。
 
 ## 功能
@@ -23,7 +27,7 @@ Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入�
 
 ## 安装
 
-1. 将本仓库放入 QwQNT 的插件目录，目录名为 `kotodama`。
+1. 将本仓库放入 QwQNT 的插件目录，目录名为 `qwqnt-kotodama`。
 2. 在插件目录执行 `npm install`（仓库已附带 `node_modules/silk-wasm`，也可直接使用）。
 3. 确保 `ffmpeg` 与 `ffprobe` 位于 `PATH` 中，或在插件设置页填写它们的绝对路径。
 4. 重启 QQ，在 QwQNT 插件管理中确认 `Kotodama` 与 `qwqnt-hako` 均已启用。
@@ -46,16 +50,16 @@ Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入�
 | FFmpeg 路径 | `ffmpeg` | 可执行文件路径；仅填名称时从 `PATH` 查找 |
 | FFprobe 路径 | `ffprobe` | 用于读取采样率 |
 | 目标采样率 | `24000` | 转码与 SILK 编码使用的采样率；24 kHz 对 QQ 语音兼容性最好 |
-| 临时文件目录 | 空 | 留空时使用 QwQNT 数据目录下的 `kotodama/temp` |
+| 临时文件目录 | 空 | 留空时使用 QwQNT 数据目录下的 `qwqnt-kotodama/temp` |
 | 发送失败时显示提示 | 开启 | 关闭后仅写入控制台 |
 | 发送后保留临时文件 | 关闭 | 仅用于排查问题 |
 
-配置由 `qwqnt-hako` 保存到其配置目录下的 `kotodama/config.json`。
+配置由 `qwqnt-hako` 保存到其配置目录下的 `qwqnt-kotodama/config.json`。
 
 ## 目录结构
 
 ```
-kotodama/
+qwqnt-kotodama/
 ├─ main/
 │  ├─ index.js                 # IPC 注册、临时文件管理、FFmpeg 检测
 │  ├─ config.js                # 配置读取（经 qwqnt-hako）
@@ -66,7 +70,10 @@ kotodama/
 ├─ renderer/
 │  └─ index.js                 # 拖放处理、当前会话识别、设置页
 ├─ static/icon.svg
-├─ test/audio.test.js
+├─ test/
+│  ├─ audio.test.js
+│  ├─ preload.test.js
+│  └─ renderer.test.js
 └─ scripts/check.js
 ```
 
@@ -74,7 +81,7 @@ kotodama/
 
 - **原生调用**：preload 通过 `IPC_UP_<webContentsId>` / `IPC_DOWN_<webContentsId>` 与 QQ 的 `ns-FsApi`、`ns-ntApi` 通信，完成 `getFileMd5`、`getFileSize`、`getRichMediaFilePathForGuild`、`copyFile`，再用 `nodeIKernelMsgService/sendMsg` 发送 `elementType: 4` 的 `pttElement`。
 - **SILK 转码**：主进程用 ffprobe 读取源采样率，按配置的目标采样率（默认 24 kHz）输出单声道 `pcm_s16le`，再由 `silk-wasm` 在 worker 线程中编码，避免阻塞 QQ 主进程。固定目标采样率也避免了旧版因特殊采样率导致语音无法播放的问题。
-- **当前会话**：从 QQ 的 Vue store（`common_Aio.curAioData`）读取 `chatType`、`uin`、`uid`，好友使用 `uid`，群聊使用群号。
+- **当前会话**：从 `.aio` 元素的 Vue 组件实例读取 `commonAioStore.curAioData`（并保留旧版 Vuex `common_Aio.curAioData` 兜底），好友使用 `uid`，群聊使用群号。这是当前 QQ 的 AIO 组件结构，旧版直接读全局 Vuex 的方式在新版 QQ 上会拿不到数据。
 - **临时文件**：仅允许删除本进程创建并登记过的文件。
 
 ## 开发
@@ -82,7 +89,7 @@ kotodama/
 ```sh
 npm install        # 安装 silk-wasm
 npm run check      # 语法检查
-npm test           # 转码链路测试（需要 ffmpeg）
+npm test           # 全部测试（转码部分需要 ffmpeg）
 ```
 
 测试包含三部分：
@@ -100,6 +107,7 @@ npm test           # 转码链路测试（需要 ffmpeg）
 - 设置页、配置读写与窗口事件改由 `qwqnt-hako` 提供
 - 原生 IPC、语音元素构造、拖入文件路径解析均在本插件内实现
 - 增加 Electron 32+ 文件路径兼容、串行发送、临时文件白名单清理和错误提示
+- 会话识别改为读取 `.aio` 组件的 `commonAioStore.curAioData`，修复新版 QQ 上无法识别当前好友/群聊的问题
 
 ## 许可
 
