@@ -84,9 +84,10 @@ npm run check      # 语法检查
 npm test           # 转码链路测试（需要 ffmpeg）
 ```
 
-测试包含两部分：
+测试包含三部分：
 
 - `test/preload.test.js`：用模拟的 Electron IPC 验证拖入文件路径解析、语音元素构造与 `sendMsg` 报文
+- `test/renderer.test.js`：用轻量 DOM 模拟验证当前会话识别与语音模式下的拖放拦截
 - `test/audio.test.js`：用 ffmpeg 生成 1.5 秒正弦波，验证 wav、mp3 与直接 SILK 三条路径
 
 转码测试需要本机可用的 `ffmpeg` / `ffprobe`；缺失时会自动跳过。
