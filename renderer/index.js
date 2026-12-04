@@ -464,10 +464,6 @@
      * @returns {Object | null} Current AIO data.
      */
     function getCurrentAioData() {
-        if (cachedAioStore && cachedAioStore.curAioData) {
-            return cachedAioStore.curAioData;
-        }
-
         const selectors = ['.aio.vue-component', '.aio', '.chat-msg-area', '#app'];
         for (const selector of selectors) {
             const element = document.querySelector(selector);
@@ -478,6 +474,10 @@
             if (aio) {
                 return aio;
             }
+        }
+
+        if (cachedAioStore && cachedAioStore.curAioData) {
+            return cachedAioStore.curAioData;
         }
 
         const store = getVueStore();
