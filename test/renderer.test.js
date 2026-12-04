@@ -120,7 +120,7 @@ const document = {
         return id === 'app' ? appElement : null;
     },
     querySelector(selector) {
-        if (selector.indexOf('.audio-msg-input') !== -1) {
+        if (selector.indexOf('audio-msg-input') !== -1) {
             return voiceMode ? voiceInput : null;
         }
         return null;

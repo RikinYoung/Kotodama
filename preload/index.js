@@ -252,10 +252,13 @@ async function buildPttElement(filePath, duration) {
         throw new Error('获取语音缓存路径失败');
     }
 
-    await callNative('ns-FsApi', 'copyFile', false, 30_000, {
+    const copyResult = await callNative('ns-FsApi', 'copyFile', false, 30_000, {
         fromPath: filePath,
         toPath: cachePath
     });
+    if (copyResult && typeof copyResult === 'object' && copyResult.error) {
+        throw new Error(`复制语音到缓存失败：${copyResult.error}`);
+    }
 
     return {
         elementId: '',

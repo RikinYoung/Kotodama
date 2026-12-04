@@ -259,7 +259,7 @@
      * @returns {Boolean} True in voice input mode.
      */
     function isVoiceMode() {
-        return Boolean(document.querySelector('.audio-msg-input, .audio-msg-input__textarea'));
+        return Boolean(document.querySelector('[class*="audio-msg-input"]'));
     }
 
     /**
