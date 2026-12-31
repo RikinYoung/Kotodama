@@ -204,9 +204,29 @@ function makeDropEvent(file) {
     const event = {
         dataTransfer: {
             files: [file],
+            types: ['Files'],
             getData() {
                 return '';
             }
+        },
+        prevented: false,
+        stopped: false,
+        preventDefault() {
+            event.prevented = true;
+        },
+        stopPropagation() {
+            event.stopped = true;
+        }
+    };
+    return event;
+}
+
+function makeDragOverEvent() {
+    const event = {
+        dataTransfer: {
+            files: [],
+            types: ['Files'],
+            dropEffect: ''
         },
         prevented: false,
         stopped: false,
@@ -276,6 +296,48 @@ async function main() {
     const sendsAfterAltFriend = calls.filter(call => call.type === 'sendVoice');
     assert.deepEqual(sendsAfterAltFriend[3].peer, { chatType: 1, peerUid: 'u_alt', guildId: '' });
 
+    aioData = {
+        chatType: 1,
+        contact: { uid: 'u_contact' }
+    };
+    const sixth = makeDropEvent({ name: 'friend-contact.wav', size: 11, lastModified: 12 });
+    window.dispatch('drop', sixth);
+    await flush();
+
+    const sendsAfterContact = calls.filter(call => call.type === 'sendVoice');
+    assert.deepEqual(sendsAfterContact[4].peer, { chatType: 1, peerUid: 'u_contact', guildId: '' });
+
+    aioData = {
+        chatType: 100,
+        header: { uid: 'u_temp' }
+    };
+    const seventh = makeDropEvent({ name: 'temp.wav', size: 13, lastModified: 14 });
+    window.dispatch('drop', seventh);
+    await flush();
+
+    const sendsAfterTemp = calls.filter(call => call.type === 'sendVoice');
+    assert.deepEqual(sendsAfterTemp[5].peer, { chatType: 100, peerUid: 'u_temp', guildId: '' });
+
+    const dragOver = makeDragOverEvent();
+    window.dispatch('dragover', dragOver);
+    assert.equal(dragOver.prevented, true);
+    assert.equal(dragOver.stopped, true);
+    assert.equal(dragOver.dataTransfer.dropEffect, 'copy');
+
+    voiceMode = false;
+    await flush(200);
+    const dragOverInactive = makeDragOverEvent();
+    window.dispatch('dragover', dragOverInactive);
+    assert.equal(dragOverInactive.prevented, false);
+
+    body.textContent = '按住说话';
+    const textMode = makeDropEvent({ name: 'text-voice.wav', size: 15, lastModified: 16 });
+    window.dispatch('drop', textMode);
+    await flush();
+    assert.equal(textMode.prevented, true);
+    const sendsAfterText = calls.filter(call => call.type === 'sendVoice');
+    assert.equal(sendsAfterText.length, 7);
+    body.textContent = '';
     voiceMode = false;
     const preparesBefore = calls.filter(call => call.type === 'prepare').length;
     const third = makeDropEvent({ name: 'plain.wav', size: 5, lastModified: 6 });

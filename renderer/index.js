@@ -3,7 +3,7 @@
 
     const FALLBACK_PACKAGE_JSON = {
         name: 'qwqnt-kotodama',
-        version: '0.2.1',
+        version: '0.2.2',
         qwqnt: {
             name: 'Kotodama',
             icon: './static/icon.svg'
@@ -256,14 +256,72 @@
     }
 
     /**
-     * Attach the drop listener once.
+     * Attach the drop listeners once.
      */
     function bindDrop() {
         if (dropBound) {
             return;
         }
         dropBound = true;
+        window.addEventListener('dragover', handleDragOver, true);
         window.addEventListener('drop', handleDrop, true);
+    }
+
+    const VOICE_SELECTORS = [
+        '.audio-msg-input',
+        '[class*="audio-msg-input"]',
+        '[class*="record-panel"]',
+        '[class*="recordPanel"]',
+        '[class*="ptt-panel"]',
+        '[class*="pttPanel"]'
+    ];
+    const VOICE_TEXTS = [
+        '开始说话',
+        '按住说话',
+        '按住空格键',
+        '按Esc键',
+        '点击退出',
+        '松开发送'
+    ];
+    let voiceModeCache = { value: false, at: 0 };
+
+    /**
+     * Whether an element is displayed.
+     *
+     * @param {Element} element DOM element.
+     * @returns {Boolean} True when visible.
+     */
+    function isVisible(element) {
+        if (!element) {
+            return false;
+        }
+        if (typeof element.getBoundingClientRect !== 'function') {
+            return true;
+        }
+        const rect = element.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) {
+            return false;
+        }
+        try {
+            const style = window.getComputedStyle && window.getComputedStyle(element);
+            if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+                return false;
+            }
+        } catch {
+            // Ignore computed style failures.
+        }
+        return true;
+    }
+
+    /**
+     * Compact the visible text of an element.
+     *
+     * @param {Element} element DOM element.
+     * @returns {String} Text without whitespace.
+     */
+    function compactText(element) {
+        const text = element && (element.innerText || element.textContent) || '';
+        return String(text).replace(/\s+/g, '');
     }
 
     /**
@@ -272,8 +330,36 @@
      * @returns {Boolean} True in voice input mode.
      */
     function isVoiceMode() {
-        return Boolean(document.querySelector('[class*="audio-msg-input"]'));
+        for (const selector of VOICE_SELECTORS) {
+            const element = document.querySelector(selector);
+            if (element && isVisible(element)) {
+                return true;
+            }
+        }
+        const bodyText = compactText(document.body || document.documentElement);
+        return VOICE_TEXTS.some(item => bodyText.includes(item.replace(/\s+/g, '')));
     }
+
+    /**
+     * Throttled voice-mode check used by high-frequency drag events.
+     *
+     * @returns {Boolean} True in voice input mode.
+     */
+    function isVoiceModeCached() {
+        const now = Date.now();
+        if (now - voiceModeCache.at < 150) {
+            return voiceModeCache.value;
+        }
+        let value = false;
+        try {
+            value = isVoiceMode();
+        } catch {
+            value = false;
+        }
+        voiceModeCache = { value, at: now };
+        return value;
+    }
+
 
     /**
      * Serialise file processing so multiple drops cannot interleave.
@@ -285,6 +371,33 @@
         const run = queue.then(task, task);
         queue = run.catch(() => {});
         return run;
+    }
+
+    /**
+     * Allow file drops while the voice input panel is open.
+     *
+     * @param {DragEvent} event Drag-over event.
+     */
+    function handleDragOver(event) {
+        if (!isVoiceModeCached()) {
+            return;
+        }
+        const dataTransfer = event.dataTransfer;
+        if (!dataTransfer) {
+            return;
+        }
+        const types = dataTransfer.types ? Array.from(dataTransfer.types) : [];
+        const fileCount = dataTransfer.files ? dataTransfer.files.length : 0;
+        if (!types.includes('Files') && !fileCount) {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        try {
+            dataTransfer.dropEffect = 'copy';
+        } catch {
+            // Ignore read-only dropEffect implementations.
+        }
     }
 
     /**
@@ -431,8 +544,14 @@
      * @returns {{ peer: Object | null, error?: String }} Resolved peer or an error message.
      */
     function resolveCurrentPeer() {
-        const aio = getCurrentAioData();
-        if (!aio) {
+        const candidates = getAioDataCandidates();
+        for (const aio of candidates) {
+            const peer = peerFromAio(aio);
+            if (peer) {
+                return { peer };
+            }
+        }
+        if (!candidates.length) {
             const aioElement = document.querySelector('.aio');
             console.warn('[Kotodama] 未找到当前会话数据', {
                 aio: Boolean(aioElement),
@@ -443,85 +562,96 @@
                 error: '无法读取当前聊天信息，请切换到聊天窗口后重试'
             };
         }
-        const peer = peerFromAio(aio);
-        if (!peer) {
-            console.warn('[Kotodama] 无法解析当前会话，AIO 字段:', Object.keys(aio));
-            return {
-                peer: null,
-                error: '暂不支持当前会话类型，仅支持好友和群聊'
-            };
-        }
-        return { peer };
+        console.warn('[Kotodama] 无法解析当前会话，AIO 字段:', Object.keys(candidates[0]));
+        return {
+            peer: null,
+            error: '暂不支持当前会话类型，仅支持好友和群聊'
+        };
     }
 
     /**
-     * Read the current AIO data from QQ's `.aio` component.
+     * Collect AIO data from QQ's `.aio` component, cached store and Vuex.
      *
      * QQ moved the active chat from the global Vuex `common_Aio.curAioData`
      * into the AIO component's `commonAioStore`. Reading the component through
      * its `__VUE__` instances matches how current QQ/QwQNT plugins do it.
      *
-     * @returns {Object | null} Current AIO data.
+     * @returns {Array<Object>} Candidate AIO objects, newest first.
      */
-    function getCurrentAioData() {
+    function getAioDataCandidates() {
+        const candidates = [];
+        const seen = new Set();
+        const add = value => {
+            if (!value || typeof value !== 'object' || seen.has(value)) {
+                return;
+            }
+            seen.add(value);
+            candidates.push(value);
+        };
+
         const selectors = ['.aio.vue-component', '.aio', '.chat-msg-area', '#app'];
         for (const selector of selectors) {
             const element = document.querySelector(selector);
             if (!element) {
                 continue;
             }
-            const aio = readAioData(element);
-            if (aio) {
-                return aio;
+            for (const value of readAioData(element)) {
+                add(value);
             }
         }
 
         if (cachedAioStore && cachedAioStore.curAioData) {
-            return cachedAioStore.curAioData;
+            add(cachedAioStore.curAioData);
         }
 
         const store = getVueStore();
-        return (store
-            && store.state
-            && store.state.common_Aio
-            && store.state.common_Aio.curAioData)
-            || null;
+        add(store && store.state && store.state.common_Aio && store.state.common_Aio.curAioData);
+        add(store && store.state && store.state.common_Aio && store.state.common_Aio.aioData);
+        return candidates;
     }
 
     /**
      * Try known AIO store paths on an element's Vue instances.
      *
      * @param {Element} element DOM element that owns the AIO component.
-     * @returns {Object | undefined} AIO data.
+     * @returns {Array<Object>} AIO data candidates.
      */
     function readAioData(element) {
+        const values = [];
+        const add = value => {
+            if (value && typeof value === 'object' && !values.includes(value)) {
+                values.push(value);
+            }
+        };
         const paths = [
             'commonAioStore.curAioData',
             'commonAioStore.aioData',
             'commonAioStore.currentAio',
-            'aioStore.curAioData'
+            'aioStore.curAioData',
+            'aioStore.aioData',
+            '$store.state.common_Aio.curAioData',
+            '$store.state.common_Aio.aioData'
         ];
         for (const path of paths) {
-            const value = probeVue(element, path);
-            if (value) {
-                return value;
+            for (const value of probeVueAll(element, path)) {
+                add(value);
             }
         }
-        return probeVue(element, '$store.state.common_Aio.curAioData')
-            || probeVue(element, '$store.state.common_Aio.aioData');
+        return values;
     }
 
     /**
-     * Read a property path from an element's Vue component instances.
+     * Read a property path from every Vue instance/root on an element.
      *
      * @param {Element} element DOM element.
      * @param {String} path Dot-separated property path.
-     * @returns {any} Property value, or undefined.
+     * @returns {Array<any>} Property values found.
      */
-    function probeVue(element, path) {
+    function probeVueAll(element, path) {
         const keys = path.split('.');
+        const results = [];
         for (const instance of getVueInstances(element)) {
-            for (const root of ['proxy', 'ctx']) {
+            for (const root of ['proxy', 'ctx', 'setupState', 'props']) {
                 try {
                     let value = instance[root];
                     for (const key of keys) {
@@ -531,14 +661,14 @@
                         value = value[key];
                     }
                     if (value !== undefined && value !== null) {
-                        return value;
+                        results.push(value);
                     }
                 } catch {
                     // Ignore getters that throw.
                 }
             }
         }
-        return undefined;
+        return results;
     }
 
     /**
@@ -568,6 +698,9 @@
      * @returns {{ chatType: Number, peerUid: String, guildId: String } | null} Peer.
      */
     function peerFromAio(aio) {
+        if (!aio || typeof aio !== 'object') {
+            return null;
+        }
         const header = aio.header || {};
         const peer = aio.peer || {};
         const contact = aio.contact || {};
@@ -583,34 +716,91 @@
             header.type,
             headerPeer.chatType,
             headerContact.chatType
-        ].map(Number).filter(type => type > 0);
+        ].map(Number).filter(type => Number.isFinite(type) && type > 0);
         const chatType = chatTypes[0];
-
-        const uid = firstString(
-            aio.peerUid,
-            peer.peerUid,
-            header.peerUid,
-            header.uid,
-            headerPeer.peerUid
-        );
-        const uin = firstNumericUin(
-            aio.peerUin,
-            peer.peerUin,
-            header.uin,
-            header.peerUin,
-            header.uid,
-            header.peerUid
-        );
+        const guildId = firstNonEmptyValue(aio.guildId, header.guildId);
 
         if (chatType === 2) {
-            const groupCode = uin || uid;
+            const groupCandidates = [
+                aio.peerUin,
+                peer.peerUin,
+                header.peerUin,
+                header.uin,
+                headerPeer.peerUin,
+                headerPeer.uin,
+                contact.peerUin,
+                contact.uin,
+                aio.chatUin,
+                header.chatUin,
+                aio.uin,
+                aio.groupCode,
+                header.groupCode,
+                aio.peerUid,
+                peer.peerUid,
+                header.peerUid,
+                headerPeer.peerUid,
+                header.uid,
+                contact.uid,
+                contact.peerUid,
+                aio.uid
+            ];
+            const groupCode = firstNumericValue(groupCandidates) || firstNonEmptyValue(...groupCandidates);
             return groupCode
-                ? { chatType: 2, peerUid: groupCode, guildId: '' }
+                ? { chatType: 2, peerUid: groupCode, guildId }
                 : null;
         }
-        if (chatType === 1) {
+        if (chatType === 1 || chatType === 100) {
+            const uidCandidates = [
+                aio.peerUid,
+                aio.uid,
+                aio.contactUid,
+                aio.userUid,
+                aio.targetUid,
+                aio.friendUid,
+                peer.peerUid,
+                peer.uid,
+                contact.peerUid,
+                contact.uid,
+                header.peerUid,
+                header.uid,
+                header.contactUid,
+                header.userUid,
+                header.targetUid,
+                header.friendUid,
+                headerPeer.peerUid,
+                headerPeer.uid,
+                headerContact.peerUid,
+                headerContact.uid,
+                aio.buddy && aio.buddy.peerUid,
+                aio.buddy && aio.buddy.uid,
+                header.buddy && header.buddy.peerUid,
+                header.buddy && header.buddy.uid,
+                aio.friend && aio.friend.peerUid,
+                aio.friend && aio.friend.uid,
+                header.friend && header.friend.peerUid,
+                header.friend && header.friend.uid,
+                aio.target && aio.target.peerUid,
+                aio.target && aio.target.uid,
+                header.target && header.target.peerUid,
+                header.target && header.target.uid,
+                aio.peerUin,
+                peer.peerUin,
+                header.peerUin,
+                header.uin,
+                contact.uin
+            ].map(firstStringValue).filter(Boolean);
+            let uid = uidCandidates.find(value => value.startsWith('u_')) || '';
+            if (!uid) {
+                uid = uidCandidates.find(value => !/^[1-9]\d*$/.test(value)) || '';
+            }
+            if (!uid) {
+                uid = uidCandidates[0] || '';
+            }
+            if (uid === 'self') {
+                uid = '';
+            }
             return uid
-                ? { chatType: 1, peerUid: uid, guildId: '' }
+                ? { chatType, peerUid: uid, guildId }
                 : null;
         }
         return null;
@@ -688,34 +878,47 @@
     }
 
     /**
-     * Return the first non-empty string among the arguments.
+     * Normalise a peer identifier.
+     *
+     * @param {any} value Raw value.
+     * @returns {String} Identifier, or an empty string.
+     */
+    function firstStringValue(value) {
+        if (value === undefined || value === null) {
+            return '';
+        }
+        const text = String(value).trim();
+        if (!text || text === 'undefined' || text === 'null' || text === '0') {
+            return '';
+        }
+        return text;
+    }
+
+    /**
+     * Return the first non-empty identifier among the arguments.
      *
      * @param {...any} values Candidate values.
      * @returns {String} First non-empty value, or an empty string.
      */
-    function firstString() {
+    function firstNonEmptyValue() {
         for (let index = 0; index < arguments.length; index += 1) {
-            const value = arguments[index];
-            if (value !== undefined && value !== null && String(value) !== '') {
-                return String(value);
+            const value = firstStringValue(arguments[index]);
+            if (value) {
+                return value;
             }
         }
         return '';
     }
 
     /**
-     * Return the first numeric QQ uin among the arguments.
+     * Return the first numeric QQ uin among the candidates.
      *
-     * @param {...any} values Candidate values.
+     * @param {Array<any>} values Candidate values.
      * @returns {String} Numeric uin, or an empty string.
      */
-    function firstNumericUin() {
-        for (let index = 0; index < arguments.length; index += 1) {
-            const value = arguments[index];
-            if (value === undefined || value === null) {
-                continue;
-            }
-            const text = String(value);
+    function firstNumericValue(values) {
+        for (const value of values) {
+            const text = firstStringValue(value);
             if (/^[1-9]\d*$/.test(text)) {
                 return text;
             }

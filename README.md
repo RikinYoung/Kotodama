@@ -4,7 +4,7 @@ Kotodama（言霊）是一个 **QwQNT** 插件：在聊天窗口的语音输入�
 
 - 插件包名 / 目录名：`qwqnt-kotodama`
 - 显示名称：`Kotodama`
-- 当前版本：`0.2.1`
+- 当前版本：`0.2.2`
 
 本项目重构自 [xtaw/LiteLoaderQQNT-Audio-Sender](https://github.com/xtaw/LiteLoaderQQNT-Audio-Sender)。原插件依赖 [Euphony](https://github.com/xtaw/LiteLoaderQQNT-Euphony) 提供的消息与原生调用封装；Euphony 失效后，Kotodama 在 QwQNT 插件体系内重新实现了所需的原生调用、语音元素构造和设置界面。
 
@@ -79,10 +79,12 @@ qwqnt-kotodama/
 
 ## 原理
 
-- **原生调用**：主进程通过当前 QQ 的 `RM_IPCFROM_RENDERER<id>` / `RM_IPCFROM_MAIN<id>` 通道调用 `ntApi`，并用 `qwqnt-ipc-interceptor` 监听回复。MD5 与文件大小由 Node 本地计算，只有“分配语音缓存路径”和 `nodeIKernelMsgService/sendMsg` 走原生调用。
-- **发送流程**：`renderer` 解析当前会话 → `main` 准备 SILK → `main` 计算 MD5/大小 → 原生分配缓存路径并复制 → 构造 `pttElement` → `sendMsg`。
+- **原生调用**：主进程通过当前 QQ 的 `RM_IPCFROM_RENDERER<id>` / `RM_IPCFROM_MAIN<id>` 通道调用 `ntApi`，并用 `qwqnt-ipc-interceptor` 监听回复。MD5 与文件大小由 Node 本地计算，只有消息属性生成和 `nodeIKernelMsgService/sendMsg` 走原生调用。
+- **发送流程**：`renderer` 解析当前会话 → `main` 准备 SILK → `main` 计算 MD5/大小 → 复制到 QQ 原生语音缓存 `<QQ 数据目录>/<uin>/nt_qq/nt_data/Ptt/YYYY-MM/Ori/<md5>.amr` → 构造完整 `pttElement` 与消息属性 → `sendMsg`（对象形式优先，四参数形式兜底）。
+- **语音缓存**：QQ 数据目录优先通过 `wrapper.node` 的 `NodeQQNTWrapperUtil.getNTUserDataInfoConfig()` 获取，并扫描 `${Documents}`、`${Documents}/Tencent Files` 等候选目录定位 `nt_qq/nt_data/Ptt`；无法定位时才回退到 `getRichMediaFilePathForGuild` 或源文件路径。
 - **SILK 转码**：主进程用 ffprobe 读取源采样率，按配置的目标采样率（默认 24 kHz）输出单声道 `pcm_s16le`，再由 `silk-wasm` 在 worker 线程中编码，避免阻塞 QQ 主进程。固定目标采样率也避免了旧版因特殊采样率导致语音无法播放的问题。
-- **当前会话**：从 `.aio` 元素的 Vue 组件实例读取 `commonAioStore.curAioData`（并保留旧版 Vuex `common_Aio.curAioData` 兜底），好友使用 `uid`，群聊使用群号。这是当前 QQ 的 AIO 组件结构，旧版直接读全局 Vuex 的方式在新版 QQ 上会拿不到数据。
+- **语音面板识别**：同时匹配 `.audio-msg-input` 等类名和“按住说话 / 按住空格键 / 松开发送”等面板文案，并在 `dragover` 阶段放行文件拖放，降低 QQ 界面类名变动导致失效的概率。
+- **当前会话**：从 `.aio` 元素的 Vue 组件实例读取 `commonAioStore.curAioData`（并保留旧版 Vuex `common_Aio.curAioData` 兜底），兼容好友、群聊与临时会话（`chatType` 1 / 2 / 100）的多种字段结构。
 - **临时文件**：仅允许删除本进程创建并登记过的文件。
 
 ## 查看运行状态
@@ -100,12 +102,14 @@ await window.kotodama.debugNative()
   "webContentsId": 2,
   "requestListeners": 1,
   "oldIpcUpListeners": 0,
-  "ipcInterceptor": true
+  "ipcInterceptor": true,
+  "pttBaseDir": "E:\\文档\\1010015337\\nt_qq\\nt_data\\Ptt"
 }
 ```
 
 - `requestListeners` 为 `0`：当前 QQ 没有注册 `RM_IPCFROM_RENDERER<id>` 原生监听器，原生调用不可用
 - `ipcInterceptor` 为 `false`：`qwqnt-ipc-interceptor` 未启用，主进程无法接收原生回复
+- `pttBaseDir` 为空：未找到 QQ 原生语音缓存目录，发送会退回到原生接口或源文件路径
 - `oldIpcUpListeners` 仅用于对比旧版 `IPC_UP_` 通道
 
 主进程控制台会输出 `[Kotodama] 发送语音失败` 与原生桥状态；渲染进程会输出 `[Kotodama]` 前缀的错误。
